@@ -809,7 +809,7 @@ impl RadioDialog {
                     .unwrap()
                     .get_favorite_stations();
                 let availability = &dialog.deps.availability;
-                let include_unstreamed = show_unavailable && query.mode != FinderMode::Favorites;
+                let include_unstreamed = show_unavailable || query.mode == FinderMode::Favorites;
                 let db =
                     availability.finder_database(&dialog.deps.station_database, include_unstreamed);
                 let candidates = find_candidates(&db, &query);
