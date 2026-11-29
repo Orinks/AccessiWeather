@@ -809,17 +809,19 @@ impl RadioDialog {
                     .unwrap()
                     .get_favorite_stations();
                 let availability = &dialog.deps.availability;
-                let db = availability.finder_database(
-                    &dialog.deps.station_database,
-                    show_unavailable && query.mode != FinderMode::Favorites,
-                );
+                let include_unstreamed = show_unavailable && query.mode != FinderMode::Favorites;
+                let db =
+                    availability.finder_database(&dialog.deps.station_database, include_unstreamed);
                 let candidates = find_candidates(&db, &query);
                 let entries =
                     availability.build_finder_entries(&candidates, show_unavailable, true);
+                let call_signs: Vec<String> = entries
+                    .iter()
+                    .filter(|e| e.available)
+                    .map(|e| e.station.call_sign.clone())
+                    .collect();
                 let stations: Vec<Station> = entries.iter().map(|e| e.station.clone()).collect();
                 let choices: Vec<String> = entries.into_iter().map(|e| e.label).collect();
-                let call_signs: Vec<String> =
-                    stations.iter().map(|s| s.call_sign.clone()).collect();
                 dialog.enqueue(Box::new(move |d| {
                     d.on_stations_loaded(stations, choices, empty_status, generation)
                 }));

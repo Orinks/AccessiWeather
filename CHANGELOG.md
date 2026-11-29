@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- Show unavailable stations still lists NOAA Weather Radio transmitters when the online stream directory can't load.
 - VoiceOver now reads the empty-search error when you click Search in Add Location.
 - The Weather Assistant delays its welcome so NVDA’s initial dialog focus does not interrupt it.
 - VoiceOver announcements no longer wait for automation replies on the app's main thread.
