@@ -109,7 +109,14 @@ pub fn find(call_sign: &str) -> Option<&'static Transmitter> {
 
 /// `streamed` followed by every transmitter it doesn't already list, for
 /// a finder that also shows stations nobody streams.
-pub fn with_unstreamed(streamed: Vec<Station>) -> Vec<Station> {
+pub fn with_unstreamed(mut streamed: Vec<Station>) -> Vec<Station> {
+    for station in &mut streamed {
+        if station.status.is_empty() {
+            if let Some(transmitter) = find(&station.call_sign) {
+                station.status.clone_from(&transmitter.status);
+            }
+        }
+    }
     let known: std::collections::HashSet<String> = streamed
         .iter()
         .map(|s| s.call_sign.trim().to_uppercase())
@@ -160,6 +167,7 @@ mod tests {
         let streamed = vec![Station::new("kzz34", 162.45, "Streamed", 39.4, -93.4, "MO")];
         let stations = with_unstreamed(streamed);
         assert_eq!(stations[0].name, "Streamed");
+        assert_eq!(stations[0].status, find("KZZ34").unwrap().status);
         assert_eq!(stations.len(), all().len());
         assert_eq!(
             stations

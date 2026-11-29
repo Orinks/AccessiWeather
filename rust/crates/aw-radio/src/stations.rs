@@ -121,6 +121,7 @@ fn take(stations: Vec<Station>, limit: Option<usize>) -> Vec<Station> {
 pub struct StationDatabase {
     stations: Vec<Station>,
     directory: Option<Arc<dyn StationDirectory>>,
+    search_aliases: HashMap<String, String>,
 }
 
 impl std::fmt::Debug for StationDatabase {
@@ -148,6 +149,7 @@ impl StationDatabase {
         Self {
             stations,
             directory: None,
+            search_aliases: HashMap::new(),
         }
     }
 
@@ -156,7 +158,13 @@ impl StationDatabase {
         Self {
             stations,
             directory: None,
+            search_aliases: HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_search_aliases(mut self, aliases: HashMap<String, String>) -> Self {
+        self.search_aliases = aliases;
+        self
     }
 
     /// Stations come from `directory`, falling back to the bundled list
@@ -166,6 +174,10 @@ impl StationDatabase {
             directory: Some(directory),
             ..Self::new()
         }
+    }
+
+    pub(crate) fn uses_directory(&self) -> bool {
+        self.directory.is_some()
     }
 
     /// The directory's stations, else this database's own list.
@@ -237,7 +249,7 @@ impl StationDatabase {
         stations
     }
 
-    /// Search by call sign, city/name, state, or an explicit `lat, lon`.
+    /// Search by call sign, city/name (including aliases), state, or an explicit `lat, lon`.
     pub fn search(&self, query: &str, limit: Option<usize>) -> Vec<Station> {
         let normalized = query.trim();
         if normalized.is_empty() {
@@ -256,17 +268,29 @@ impl StationDatabase {
 
         let upper = normalized.to_uppercase();
         let lower = normalized.to_lowercase();
-        let matches = self
-            .current()
-            .iter()
-            .filter(|s| {
-                s.call_sign.to_uppercase().contains(&upper)
-                    || upper == s.state.to_uppercase()
-                    || s.name.to_lowercase().contains(&lower)
-            })
+        let stations = self.current();
+        let mut primary = Vec::new();
+        let mut aliases = Vec::new();
+        for station in stations.iter() {
+            if station.call_sign.to_uppercase().contains(&upper)
+                || upper == station.state.to_uppercase()
+                || station.name.to_lowercase().contains(&lower)
+            {
+                primary.push(station);
+            } else if self
+                .search_aliases
+                .get(&station.call_sign)
+                .is_some_and(|name| name.to_lowercase().contains(&lower))
+            {
+                aliases.push(station);
+            }
+        }
+        primary
+            .into_iter()
+            .chain(aliases)
+            .take(limit.unwrap_or(usize::MAX))
             .cloned()
-            .collect();
-        take(matches, limit)
+            .collect()
     }
 
     /// Nearest stations, closest first (stable for equal distances).

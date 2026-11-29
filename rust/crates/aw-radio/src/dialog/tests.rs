@@ -453,6 +453,29 @@ fn favorites_toggle_label_and_favorites_mode() {
 }
 
 #[test]
+fn favorites_include_official_transmitters_when_the_directory_is_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = RadioContext::new(
+        dir.path(),
+        Arc::new(FixtureClient::new()),
+        FakeBackend::with_results(&[]),
+    );
+    context
+        .preferences
+        .lock()
+        .unwrap()
+        .add_favorite_station("KZZ34");
+    let dialog = context.open_dialog(None, None, vec![], Arc::new(|_| {}));
+    dialog.set_finder_mode(FinderMode::Favorites.index());
+    dialog.set_show_unavailable(true);
+    let view = wait_for(&dialog, status_is("Ready"));
+    assert_eq!(
+        view.station_choices,
+        ["Favorite - KZZ34 - Carrollton, MO - 162.450 MHz - Stream availability unknown"]
+    );
+}
+
+#[test]
 fn finder_modes_state_saved_location_and_limits() {
     let env = env(&[]);
     let locations = vec![
@@ -662,6 +685,31 @@ fn golden_state_choices_codes_and_limits() {
             "{pair}"
         );
     }
+}
+
+#[test]
+fn browse_state_includes_official_territories_when_the_directory_is_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = RadioContext::new(
+        dir.path(),
+        Arc::new(FixtureClient::new()),
+        FakeBackend::with_results(&[]),
+    );
+    let dialog = context.open_dialog(None, None, vec![], Arc::new(|_| {}));
+    let choices = dialog.view().state_choices;
+    for territory in ["AS", "GU", "MP", "PR", "VI"] {
+        assert!(choices.contains(&format_state_choice(territory)));
+    }
+    let guam = choices
+        .iter()
+        .position(|choice| choice == "Guam (GU)")
+        .unwrap();
+    dialog.set_finder_mode(FinderMode::BrowseState.index());
+    dialog.set_state_selection(guam);
+    dialog.set_show_unavailable(true);
+    let view = wait_for(&dialog, status_is("Ready"));
+    assert_eq!(view.station_choices.len(), 1);
+    assert!(view.station_choices[0].starts_with("WXM85 - Mount Alutom, GU"));
 }
 
 #[test]

@@ -136,6 +136,12 @@ struct WeatherAlert: Identifiable, Equatable, Hashable {
     }
 }
 
+enum AlertEmptyState: Equatable {
+    case unsupported
+    case unavailable
+    case noActiveAlerts(WeatherSource)
+}
+
 struct WeatherReport: Equatable {
     var location: SavedLocation
     var current: CurrentConditions
@@ -147,9 +153,28 @@ struct WeatherReport: Equatable {
     var fetchedAt: Date
     var forecastOfficeID: String?
     var observationStationID: String? = nil
+    var alertSource: WeatherSource? = nil
     var alertsAreCurrent: Bool = true
     var minutely: [MinutelyPoint]? = nil
     var marine: MarineForecast? = nil
+
+    func dailyForecast(days: Int) -> [DailyPeriod] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var selectedDays: Set<Date> = []
+        return daily.filter { period in
+            let day = calendar.startOfDay(for: period.date)
+            if selectedDays.contains(day) { return true }
+            guard selectedDays.count < days else { return false }
+            selectedDays.insert(day)
+            return true
+        }
+    }
+
+    var alertEmptyState: AlertEmptyState {
+        guard let alertSource else { return .unsupported }
+        return alertsAreCurrent ? .noActiveAlerts(alertSource) : .unavailable
+    }
 }
 
 enum WeatherError: LocalizedError {

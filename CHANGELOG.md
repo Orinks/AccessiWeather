@@ -8,12 +8,18 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- Show unavailable stations still lists NOAA Weather Radio transmitters when the online stream directory can't load.
+- VoiceOver now reads the empty-search error when you click Search in Add Location.
+- The Weather Assistant delays its welcome so NVDA’s initial dialog focus does not interrupt it.
+- VoiceOver announcements no longer wait for automation replies on the app's main thread.
+- On iOS, the Alerts tab distinguishes a successful check with no active alerts from unavailable or unsupported alerts.
 - On macOS, errors and other spoken messages now come through VoiceOver when it's running, and the system voice reads them when it isn't.
 - Add Location opens faster on Windows, focuses search results, and announces validation errors. Enter searches from the search field and saves from the results list.
 - Pressing Enter in Edit Location's address search now searches instead of saving and closing the dialog on Linux.
 - On Linux, pressing the Search button with the keyboard in Add Location now moves focus to the results instead of losing it.
 - Updating on macOS now actually installs the new version instead of reopening the old one and offering the same update again.
 - Add Location search results now show on macOS, so VoiceOver users can pick a result and save the location.
+- On iOS, the daily forecast includes all available day and night periods for the number of days you choose in Settings.
 
 ## [0.11.0] - 2026-10-28
 
