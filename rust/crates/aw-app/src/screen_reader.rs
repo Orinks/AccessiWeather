@@ -13,7 +13,8 @@ thread_local! {
     static PRISM: Cell<Option<&'static Prism>> = const { Cell::new(None) };
     /// The system voice, used for scheduled readings when no screen reader runs.
     static VOICE: RefCell<Option<Backend<'static>>> = const { RefCell::new(None) };
-    static READING_VOICE: RefCell<Option<SystemReadingVoice>> = const { RefCell::new(None) };
+    static READING_VOICE: RefCell<ReadingVoiceSlot> =
+        const { RefCell::new(ReadingVoiceSlot::Ready(None)) };
 }
 
 #[cfg(windows)]
@@ -241,26 +242,52 @@ fn voice_update(current: Option<usize>, selected: Option<usize>) -> VoiceUpdate 
     }
 }
 
+enum ReadingVoiceSlot {
+    Ready(Option<SystemReadingVoice>),
+    InUse,
+}
+
+fn with_reading_voice<T>(
+    slot: &RefCell<ReadingVoiceSlot>,
+    speak: impl FnOnce(&mut Option<SystemReadingVoice>) -> T,
+) -> Option<T> {
+    let mut voice = {
+        let mut slot = slot.try_borrow_mut().ok()?;
+        match std::mem::replace(&mut *slot, ReadingVoiceSlot::InUse) {
+            ReadingVoiceSlot::Ready(voice) => voice,
+            ReadingVoiceSlot::InUse => return None,
+        }
+    };
+    let spoken = speak(&mut voice);
+    *slot.try_borrow_mut().ok()? = ReadingVoiceSlot::Ready(voice);
+    Some(spoken)
+}
+
 /// Read using the saved scheduled-reading output. Only Automatic falls back.
 pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
     if text.trim().is_empty() {
         return false;
     }
     if settings.output == ScheduledSpeechOutput::System {
-        return READING_VOICE.with(|slot| {
-            let mut voice = slot.borrow_mut();
-            if voice.is_none() {
-                *voice = SystemReadingVoice::new();
-            }
-            voice.as_mut().is_some_and(|voice| {
-                voice
-                    .speak(text, settings, false)
-                    .map_err(|e| {
-                        tracing::warn!("{SYSTEM_READING_LABEL} failed to read aloud: {e}");
-                    })
-                    .is_ok()
+        let result = READING_VOICE.with(|slot| {
+            with_reading_voice(slot, |voice| {
+                if voice.is_none() {
+                    *voice = SystemReadingVoice::new();
+                }
+                voice.as_mut().is_some_and(|voice| {
+                    voice
+                        .speak(text, settings, false)
+                        .inspect_err(|e| {
+                            tracing::warn!("{SYSTEM_READING_LABEL} failed to read aloud: {e}");
+                        })
+                        .is_ok()
+                })
             })
         });
+        if result.is_none() {
+            tracing::debug!("Skipping reentrant scheduled system speech");
+        }
+        return result.unwrap_or(false);
     }
     refresh();
     let spoken = BACKEND.with(|b| {
@@ -297,7 +324,26 @@ pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
 pub fn shutdown() {
     BACKEND.with(|b| b.borrow_mut().take());
     VOICE.with(|v| v.borrow_mut().take());
-    READING_VOICE.with(|v| v.borrow_mut().take());
+    READING_VOICE.with(|v| drop(v.replace(ReadingVoiceSlot::Ready(None))));
+}
+
+#[cfg(test)]
+#[test]
+fn reentrant_reading_never_borrows_or_builds_a_second_voice() {
+    let slot = RefCell::new(ReadingVoiceSlot::Ready(None));
+    let borrowed = slot.borrow_mut();
+    assert_eq!(with_reading_voice(&slot, |_| true), None);
+    drop(borrowed);
+
+    assert_eq!(
+        with_reading_voice(&slot, |_| {
+            assert!(slot.try_borrow_mut().is_ok());
+            assert_eq!(with_reading_voice(&slot, |_| true), None);
+            true
+        }),
+        Some(true)
+    );
+    assert_eq!(with_reading_voice(&slot, |_| true), Some(true));
 }
 
 #[cfg(test)]
