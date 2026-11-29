@@ -254,7 +254,13 @@ impl StationAvailabilityService {
             for station in &mut stations {
                 if let Some(transmitter) = transmitters::find(&station.call_sign) {
                     let official = transmitter.to_station();
-                    if station.name != official.name {
+                    let frequency_matches = station.frequency <= 0.0
+                        || official.frequency <= 0.0
+                        || (station.frequency - official.frequency).abs() < f64::EPSILON;
+                    if station.name != official.name
+                        && station.state.eq_ignore_ascii_case(&official.state)
+                        && frequency_matches
+                    {
                         aliases.insert(official.call_sign.clone(), station.name.clone());
                     }
                     *station = official;
@@ -493,6 +499,11 @@ mod tests {
         let kih30 = finder.get_stations_by_call_signs(&["KIH30"]);
         assert_eq!(kih30[0].name, "Cold Springs Peak, CA");
         assert_eq!(kih30[0].frequency, 162.550);
+        assert!(!finder.search("Lewes", None).contains(&kih30[0]));
+        assert!(!finder
+            .search("El Paso Mountains", None)
+            .iter()
+            .any(|station| station.call_sign == "WNG659"));
         let phoenix = finder.search("phoenix", None);
         let kec94 = phoenix.iter().find(|s| s.call_sign == "KEC94").unwrap();
         assert_eq!(kec94.name, "South Mtn., AZ");
