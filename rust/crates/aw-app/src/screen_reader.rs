@@ -5,14 +5,28 @@
 
 use std::cell::{Cell, RefCell};
 
-use prismer::{Backend, Features, Prism};
+use aw_core::scheduled_reading::{ScheduledSpeech, ScheduledSpeechOutput, ScheduledVoice};
+use prismer::{Backend, BackendId, Features, Prism, Voice};
 
 thread_local! {
     static BACKEND: RefCell<Option<Backend<'static>>> = const { RefCell::new(None) };
     static PRISM: Cell<Option<&'static Prism>> = const { Cell::new(None) };
     /// The system voice, used for scheduled readings when no screen reader runs.
     static VOICE: RefCell<Option<Backend<'static>>> = const { RefCell::new(None) };
+    static READING_VOICE: RefCell<Option<SystemReadingVoice>> = const { RefCell::new(None) };
 }
+
+#[cfg(windows)]
+pub(crate) const SYSTEM_READING_LABEL: &str = "SAPI5";
+#[cfg(not(windows))]
+pub(crate) const SYSTEM_READING_LABEL: &str = "System speech";
+
+#[cfg(windows)]
+const READING_BACKEND: BackendId = BackendId::SAPI;
+#[cfg(target_os = "macos")]
+const READING_BACKEND: BackendId = BackendId::AV_SPEECH;
+#[cfg(not(any(windows, target_os = "macos")))]
+const READING_BACKEND: BackendId = BackendId::SPEECH_DISPATCHER;
 
 /// System text-to-speech engines, best first, for when no screen reader runs.
 #[cfg(windows)]
@@ -144,20 +158,101 @@ fn system_voice(prism: &'static Prism) -> Option<Backend<'static>> {
     })
 }
 
-/// Read `text` aloud: through the screen reader when one is running, or
-/// else the system voice. Returns false when nothing could speak it.
-pub fn speak_aloud(text: &str) -> bool {
+pub(crate) struct SystemReadingVoice {
+    backend: Backend<'static>,
+    voices: Vec<Voice>,
+    default_voice: Option<usize>,
+    selected_voice: Cell<Option<usize>>,
+}
+
+impl SystemReadingVoice {
+    pub(crate) fn new() -> Option<Self> {
+        let backend = prism()?.create(READING_BACKEND).ok()?;
+        if let Err(e) = backend.initialize() {
+            tracing::debug!("{SYSTEM_READING_LABEL} unavailable: {e}");
+            return None;
+        }
+        let voices = backend.voices().unwrap_or_default();
+        let default_voice = backend.voice().ok();
+        Some(Self {
+            backend,
+            voices,
+            default_voice,
+            selected_voice: Cell::new(None),
+        })
+    }
+
+    pub(crate) fn voice_choices(&self) -> impl Iterator<Item = ScheduledVoice> + '_ {
+        self.voices.iter().map(|voice| ScheduledVoice {
+            name: voice.name.clone(),
+            language: voice.language.clone(),
+        })
+    }
+
+    pub(crate) fn speak(
+        &self,
+        text: &str,
+        settings: &ScheduledSpeech,
+        interrupt: bool,
+    ) -> prismer::Result<()> {
+        let selected = voice_id(&self.voices, settings.voice.as_ref());
+        if selected != self.selected_voice.get() {
+            if let Some(id) = selected.or(self.default_voice) {
+                self.backend.set_voice(id)?;
+            }
+            self.selected_voice.set(selected);
+        }
+        self.backend
+            .set_rate(settings.rate.clamp(0, 100) as f32 / 100.0)?;
+        self.backend
+            .set_pitch(settings.pitch.clamp(0, 100) as f32 / 100.0)?;
+        self.backend.speak(text, interrupt)
+    }
+
+    pub(crate) fn stop(&self) {
+        let _ = self.backend.stop();
+    }
+}
+
+fn voice_id(voices: &[Voice], choice: Option<&ScheduledVoice>) -> Option<usize> {
+    let choice = choice?;
+    voices
+        .iter()
+        .find(|voice| voice.name == choice.name && voice.language == choice.language)
+        .map(|voice| voice.id)
+}
+
+/// Read using the saved scheduled-reading output. Only Automatic falls back.
+pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
     if text.trim().is_empty() {
         return false;
     }
+    if settings.output == ScheduledSpeechOutput::System {
+        return READING_VOICE.with(|slot| {
+            let mut voice = slot.borrow_mut();
+            if voice.is_none() {
+                *voice = SystemReadingVoice::new();
+            }
+            voice.as_ref().is_some_and(|voice| {
+                voice
+                    .speak(text, settings, false)
+                    .map_err(|e| {
+                        tracing::warn!("{SYSTEM_READING_LABEL} failed to read aloud: {e}");
+                    })
+                    .is_ok()
+            })
+        });
+    }
     refresh();
     let spoken = BACKEND.with(|b| {
-        b.borrow()
-            .as_ref()
-            .is_some_and(|backend| backend.speak(text, false).is_ok())
+        b.borrow().as_ref().is_some_and(|backend| {
+            (settings.output == ScheduledSpeechOutput::Automatic
+                || backend.supports(Features::IS_SCREEN_READER))
+                && backend.speak(text, false).is_ok()
+        })
     });
-    if spoken {
-        return true;
+    if spoken || settings.output == ScheduledSpeechOutput::ScreenReader {
+        return spoken;
     }
     let Some(prism) = prism() else { return false };
     VOICE.with(|v| {
@@ -183,6 +278,32 @@ pub fn speak_aloud(text: &str) -> bool {
 pub fn shutdown() {
     BACKEND.with(|b| b.borrow_mut().take());
     VOICE.with(|v| v.borrow_mut().take());
+    READING_VOICE.with(|v| v.borrow_mut().take());
+}
+
+#[cfg(test)]
+#[test]
+fn scheduled_voice_selection_uses_name_and_language_not_index() {
+    let voices = [
+        Voice {
+            id: 4,
+            name: "Sample".into(),
+            language: Some("en-GB".into()),
+        },
+        Voice {
+            id: 7,
+            name: "Sample".into(),
+            language: Some("en-US".into()),
+        },
+    ];
+    let mut selected = ScheduledVoice {
+        name: "Sample".into(),
+        language: Some("en-US".into()),
+    };
+    assert_eq!(voice_id(&voices, Some(&selected)), Some(7));
+    selected.name = "Uninstalled".into();
+    assert_eq!(voice_id(&voices, Some(&selected)), None);
+    assert_eq!(voice_id(&voices, None), None);
 }
 
 // prism's macOS backends (AVSpeech, VoiceOver) marshal onto the main thread

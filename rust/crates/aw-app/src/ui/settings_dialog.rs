@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use aw_core::display::tray::TaskbarIconUpdater;
+use aw_core::scheduled_reading::{ScheduledSpeech, ScheduledSpeechOutput, ScheduledVoice};
 use aw_services::import_export;
 use aw_services::update::{self, messages, UpdateService};
 use aw_store::secrets::{self, PORTABLE_PASSPHRASE_KEY};
@@ -26,7 +27,7 @@ use super::{
     model_browser_dialog, settings_modals, soundpack_manager, tray_text_format_dialog, updates,
 };
 use crate::app::{post_to_ui, save, save_api_key, Shared};
-use crate::screen_reader::announce;
+use crate::screen_reader::{announce, SystemReadingVoice, SYSTEM_READING_LABEL};
 
 /// `API_KEYS_TRANSFER_NOTE`.
 const API_KEYS_TRANSFER_NOTE: &str = "API keys are not included here. API keys stay in this machine's secure keyring by default. To transfer them, use 'Export API keys (encrypted)' and then 'Import API keys (encrypted)'.";
@@ -50,7 +51,17 @@ struct SettingsDialog {
     cleared: [Cell<bool>; 5],
     /// `_loaded_tab_values`.
     loaded_values: RefCell<Option<Map<String, Value>>>,
+    speech_preview: RefCell<Option<SystemReadingVoice>>,
+    speech_voices: RefCell<Vec<ScheduledVoice>>,
 }
+
+const SPEECH_OUTPUTS: [ScheduledSpeechOutput; 3] = [
+    ScheduledSpeechOutput::Automatic,
+    ScheduledSpeechOutput::ScreenReader,
+    ScheduledSpeechOutput::System,
+];
+const SPEECH_PREVIEW_TEXT: &str =
+    "This is a preview of your scheduled weather reading. Today will be partly cloudy.";
 
 thread_local! {
     static DIALOG: RefCell<Option<Rc<SettingsDialog>>> = const { RefCell::new(None) };
@@ -124,6 +135,8 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         form: RefCell::new(SettingsForm::new(packs)),
         cleared: Default::default(),
         loaded_values: RefCell::new(None),
+        speech_preview: RefCell::new(None),
+        speech_voices: RefCell::new(Vec::new()),
     });
     d.load_settings();
     d.bind(ok, cancel);
@@ -133,6 +146,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
 
     DIALOG.with(|slot| *slot.borrow_mut() = Some(d.clone()));
     let saved = d.dialog.show_modal() == ID_OK;
+    d.stop_speech_preview();
     DIALOG.with(|slot| slot.borrow_mut().take());
     d.dialog.destroy();
     saved
@@ -173,6 +187,16 @@ impl SettingsDialog {
             .on_click(call(self, Self::on_manage_soundpacks));
         c.configure_event_sounds
             .on_click(call(self, Self::on_configure_event_sounds));
+        c.scheduled_speech.output.on_selection_changed({
+            let d = self.clone();
+            move |_| {
+                let speech = d.collect_speech();
+                d.update_speech_controls(speech.output, speech.voice);
+            }
+        });
+        c.scheduled_speech
+            .preview
+            .on_click(call(self, Self::on_preview_speech));
 
         c.data_source
             .on_selection_changed(call(self, Self::on_data_source_changed));
@@ -291,6 +315,7 @@ impl SettingsDialog {
             form.load(&settings, actual);
             self.c.push(&form);
         }
+        self.load_speech(&settings.scheduled_reading_speech);
         for flag in &self.cleared {
             flag.set(false);
         }
@@ -301,7 +326,7 @@ impl SettingsDialog {
     /// `_collect_tab_values`, showing the "Invalid hotkey" warning as the
     /// General tab does while collecting.
     fn collect_values(&self) -> Map<String, Value> {
-        let (values, warning) = {
+        let (mut values, warning) = {
             let mut form = self.form.borrow_mut();
             self.c.pull(&mut form);
             form.collect()
@@ -309,7 +334,120 @@ impl SettingsDialog {
         if let Some(warning) = warning {
             self.message(&warning, "Invalid hotkey", WARNING);
         }
+        values.insert(
+            "scheduled_reading_speech".into(),
+            serde_json::json!(self.collect_speech()),
+        );
         values
+    }
+
+    fn load_speech(&self, speech: &ScheduledSpeech) {
+        let c = self.c.scheduled_speech;
+        let output = SPEECH_OUTPUTS
+            .iter()
+            .position(|&output| output == speech.output)
+            .unwrap_or(0);
+        c.output.set_selection(output as u32);
+        c.rate.set_value(speech.rate.clamp(0, 100));
+        c.pitch.set_value(speech.pitch.clamp(0, 100));
+        self.update_speech_controls(speech.output, speech.voice.clone());
+    }
+
+    fn collect_speech(&self) -> ScheduledSpeech {
+        let c = self.c.scheduled_speech;
+        let output = c
+            .output
+            .get_selection()
+            .and_then(|index| SPEECH_OUTPUTS.get(index as usize).copied())
+            .unwrap_or_default();
+        let voice = c
+            .voice
+            .get_selection()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| self.speech_voices.borrow().get(index as usize).cloned());
+        ScheduledSpeech {
+            output,
+            voice,
+            rate: c.rate.value(),
+            pitch: c.pitch.value(),
+        }
+    }
+
+    fn update_speech_controls(
+        &self,
+        output: ScheduledSpeechOutput,
+        selected: Option<ScheduledVoice>,
+    ) {
+        let enabled = output == ScheduledSpeechOutput::System;
+        let c = self.c.scheduled_speech;
+        let mut preview = self.speech_preview.borrow_mut();
+        if enabled && preview.is_none() {
+            *preview = SystemReadingVoice::new();
+        } else if !enabled {
+            if let Some(preview) = preview.as_ref() {
+                preview.stop();
+            }
+        }
+        let voices: Vec<_> = preview
+            .as_ref()
+            .map_or_else(Vec::new, |preview| preview.voice_choices().collect());
+        let has_voices = !voices.is_empty();
+        let mut voices = voices;
+        c.voice.clear();
+        c.voice.append("System default");
+        for voice in &voices {
+            let label = match &voice.language {
+                Some(language) => format!("{} ({language})", voice.name),
+                None => voice.name.clone(),
+            };
+            c.voice.append(&label);
+        }
+        let mut choice = 0;
+        if let Some(selected) = selected {
+            choice = if let Some(index) = voices.iter().position(|voice| *voice == selected) {
+                index + 1
+            } else {
+                c.voice.append(&format!(
+                    "{} (unavailable; uses system default)",
+                    selected.name
+                ));
+                voices.push(selected);
+                voices.len()
+            };
+        }
+        c.voice.set_selection(choice as u32);
+        c.voice.enable(enabled && has_voices);
+        c.rate.enable(enabled);
+        c.pitch.enable(enabled);
+        c.preview.enable(enabled);
+        *self.speech_voices.borrow_mut() = voices;
+    }
+
+    fn on_preview_speech(&self) {
+        let settings = self.collect_speech();
+        let spoken = self
+            .speech_preview
+            .borrow()
+            .as_ref()
+            .is_some_and(|preview| {
+                preview
+                    .speak(SPEECH_PREVIEW_TEXT, &settings, true)
+                    .inspect_err(|e| tracing::warn!("Couldn't preview {SYSTEM_READING_LABEL}: {e}"))
+                    .is_ok()
+            });
+        if !spoken {
+            self.message(
+                &format!("Couldn't preview the voice. {SYSTEM_READING_LABEL} is unavailable or couldn't speak."),
+                "Preview Voice",
+                WARNING,
+            );
+        }
+    }
+
+    fn stop_speech_preview(&self) {
+        if let Some(preview) = self.speech_preview.borrow_mut().take() {
+            preview.stop();
+        }
     }
 
     /// `_has_unsaved_changes`.

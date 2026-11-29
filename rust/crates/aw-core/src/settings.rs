@@ -344,6 +344,11 @@ pub struct AppSettings {
     /// they were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled_readings: Vec<crate::scheduled_reading::ScheduledReading>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::scheduled_reading::ScheduledSpeech::is_default"
+    )]
+    pub scheduled_reading_speech: crate::scheduled_reading::ScheduledSpeech,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -773,6 +778,46 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_reading_speech_round_trips_and_old_configs_stay_automatic() {
+        use crate::scheduled_reading::{ScheduledSpeech, ScheduledSpeechOutput, ScheduledVoice};
+
+        let mut config =
+            AppConfig::from_json(r#"{"settings": {"temperature_unit":"celsius"}}"#).unwrap();
+        assert_eq!(
+            config.settings.scheduled_reading_speech,
+            ScheduledSpeech::default()
+        );
+        assert!(!config
+            .to_json()
+            .unwrap()
+            .contains("scheduled_reading_speech"));
+
+        config.settings.scheduled_reading_speech = ScheduledSpeech {
+            output: ScheduledSpeechOutput::System,
+            voice: Some(ScheduledVoice {
+                name: "Sample voice".into(),
+                language: Some("en-US".into()),
+            }),
+            rate: 70,
+            pitch: 20,
+        };
+        let restored = AppConfig::from_json(&config.to_json().unwrap()).unwrap();
+        assert_eq!(
+            restored.settings.scheduled_reading_speech,
+            config.settings.scheduled_reading_speech
+        );
+
+        let malformed = AppConfig::from_json(
+            r#"{"settings": {"show_visibility": false, "scheduled_reading_speech": {"rate":"bad"}}}"#,
+        ).unwrap();
+        assert!(!malformed.settings.show_visibility);
+        assert_eq!(
+            malformed.settings.scheduled_reading_speech,
+            ScheduledSpeech::default()
+        );
+    }
 
     #[test]
     fn air_quality_index_falls_back_to_auto() {
