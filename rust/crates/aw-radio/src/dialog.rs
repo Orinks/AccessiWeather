@@ -172,10 +172,15 @@ impl FinderMode {
 }
 
 /// "State or territory" choices: the "all" entry, then every state in the
-/// station list as `"Texas (TX)"` (or the bare code when unnamed).
-/// Runs on the UI thread, so it only uses stations already in memory.
+/// finder as `"Texas (TX)"` (or the bare code when unnamed).
+/// Runs on the UI thread and never fetches the stream directory.
 pub fn state_choices(db: &StationDatabase) -> Vec<String> {
-    let states = db.state_codes();
+    let mut states = db.state_codes();
+    if db.uses_directory() {
+        states.extend(crate::transmitters::all().iter().map(|t| t.state.clone()));
+        states.sort();
+        states.dedup();
+    }
     std::iter::once(STATE_ALL_CHOICE.to_string())
         .chain(states.iter().map(|s| format_state_choice(s)))
         .collect()
@@ -809,17 +814,19 @@ impl RadioDialog {
                     .unwrap()
                     .get_favorite_stations();
                 let availability = &dialog.deps.availability;
-                let db = availability.finder_database(
-                    &dialog.deps.station_database,
-                    show_unavailable && query.mode != FinderMode::Favorites,
-                );
+                let include_unstreamed = show_unavailable || query.mode == FinderMode::Favorites;
+                let db =
+                    availability.finder_database(&dialog.deps.station_database, include_unstreamed);
                 let candidates = find_candidates(&db, &query);
                 let entries =
                     availability.build_finder_entries(&candidates, show_unavailable, true);
+                let call_signs: Vec<String> = entries
+                    .iter()
+                    .filter(|e| e.available)
+                    .map(|e| e.station.call_sign.clone())
+                    .collect();
                 let stations: Vec<Station> = entries.iter().map(|e| e.station.clone()).collect();
                 let choices: Vec<String> = entries.into_iter().map(|e| e.label).collect();
-                let call_signs: Vec<String> =
-                    stations.iter().map(|s| s.call_sign.clone()).collect();
                 dialog.enqueue(Box::new(move |d| {
                     d.on_stations_loaded(stations, choices, empty_status, generation)
                 }));

@@ -5,7 +5,7 @@
 //! `noaa_radio/station_availability.py`. The cache file
 //! (`<config>/noaa_radio_availability.json`) is shared with the Python app.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,12 +13,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 
 use crate::stations::{Station, StationDatabase};
+use crate::transmitters;
 use crate::weatherindex::WeatherIndexClient;
 
 pub const AVAILABILITY_FILE_NAME: &str = "noaa_radio_availability.json";
 pub const TEMPORARILY_UNAVAILABLE: &str = "temporarily unavailable";
 pub const OUT_OF_SERVICE: &str = "out of service";
 pub const NO_ONLINE_STREAM: &str = "no online stream";
+const STREAM_AVAILABILITY_UNKNOWN: &str = "stream availability unknown";
 
 pub type Clock = Box<dyn Fn() -> f64 + Send + Sync>;
 
@@ -236,26 +238,41 @@ impl StationAvailabilityService {
         self.build_finder_entries(stations, show_unavailable, false)
     }
 
-    /// The finder's station list: `db`, plus (with `include_unstreamed`)
-    /// every weather.gov transmitter nobody streams. Those are only added
-    /// once the WeatherIndex directory is loaded, so telling them apart
-    /// never takes a request per station.
+    /// For the live directory, include weather.gov transmitters when requested.
+    /// An explicitly supplied station list is left as-is.
     pub fn finder_database(
         &self,
         db: &Arc<StationDatabase>,
         include_unstreamed: bool,
     ) -> Arc<StationDatabase> {
-        if !include_unstreamed || !self.weatherindex.has_station_directory() {
+        if !include_unstreamed || !db.uses_directory() {
             return db.clone();
         }
-        Arc::new(StationDatabase::with_stations(
-            crate::transmitters::with_unstreamed(db.get_all_stations()),
-        ))
+        let mut stations = db.get_all_stations();
+        let mut aliases = HashMap::new();
+        if !self.weatherindex.has_station_directory() {
+            for station in &mut stations {
+                if let Some(transmitter) = transmitters::find(&station.call_sign) {
+                    let official = transmitter.to_station();
+                    if station.name != official.name
+                        && station.state.eq_ignore_ascii_case(&official.state)
+                    {
+                        aliases.insert(official.call_sign.clone(), station.name.clone());
+                    }
+                    *station = official;
+                }
+            }
+        }
+        Arc::new(
+            StationDatabase::with_stations(transmitters::with_unstreamed(stations))
+                .with_search_aliases(aliases),
+        )
     }
 
     /// [`Self::build_entries`], except that with `include_unstreamed` (and
     /// `show_unavailable`) stations without a feed stay in the list as
     /// "No online stream", so people can see which transmitter covers them.
+    /// Without a directory, show the transmitters without probing them one by one.
     pub fn build_finder_entries(
         &self,
         stations: &[Station],
@@ -265,22 +282,30 @@ impl StationAvailabilityService {
         let mut entries = Vec::new();
         for station in stations {
             let label = base_label(station);
-            if self
-                .weatherindex
-                .get_stream_urls(&station.call_sign)
-                .is_empty()
-            {
+            let stream_urls = if show_unavailable && include_unstreamed {
+                self.weatherindex.cached_stream_urls(&station.call_sign)
+            } else {
+                Some(self.weatherindex.get_stream_urls(&station.call_sign))
+            };
+            if stream_urls.as_ref().is_none_or(Vec::is_empty) {
                 if show_unavailable && include_unstreamed {
-                    let status = if station.is_out_of_service() {
-                        "Out of service"
+                    let (status, reason) = if station.is_out_of_service() {
+                        ("Out of service", OUT_OF_SERVICE)
+                    } else if stream_urls.is_none() {
+                        ("Stream availability unknown", STREAM_AVAILABILITY_UNKNOWN)
                     } else {
-                        "No online stream"
+                        ("No online stream", NO_ONLINE_STREAM)
+                    };
+                    let degraded = if station.is_degraded() {
+                        ", transmitter degraded"
+                    } else {
+                        ""
                     };
                     entries.push(StationAvailabilityEntry {
                         station: station.clone(),
                         available: false,
-                        label: format!("{label} - {status}"),
-                        unavailable_reason: Some(NO_ONLINE_STREAM.into()),
+                        label: format!("{label} - {status}{degraded}"),
+                        unavailable_reason: Some(reason.into()),
                     });
                 }
                 continue;
@@ -403,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn unstreamed_transmitters_show_with_unavailable_once_the_directory_loads() {
+    fn unstreamed_transmitters_show_with_unavailable_on_first_search() {
         let dir = tempfile::tempdir().unwrap();
         let directory = json!([{
             "callsign": "KID77", "city": "Kansas City", "state_slug": "MO",
@@ -422,11 +447,7 @@ mod tests {
         );
         let db = Arc::new(StationDatabase::with_directory(weatherindex.clone()));
 
-        // Not loaded yet: nothing is added.
-        assert!(Arc::ptr_eq(&service.finder_database(&db, true), &db));
-        weatherindex.get_all_stations();
         assert!(Arc::ptr_eq(&service.finder_database(&db, false), &db));
-
         let finder = service.finder_database(&db, true);
         let kzz34 = finder.get_stations_by_call_signs(&["KZZ34"]);
         assert_eq!(kzz34.len(), 1);
@@ -455,6 +476,59 @@ mod tests {
         );
         // Telling streamed from unstreamed took only the directory request.
         assert_eq!(http.request_log().len(), 1);
+    }
+
+    #[test]
+    fn chariton_transmitters_show_without_the_stream_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Arc::new(FixtureClient::new());
+        let weatherindex = Arc::new(WeatherIndexClient::new(http.clone()));
+        let service = StationAvailabilityService::new(
+            weatherindex.clone(),
+            Arc::new(Mutex::new(StationAvailabilityCache::in_config_dir(
+                dir.path(),
+            ))),
+        );
+        let db = Arc::new(StationDatabase::with_directory(weatherindex));
+        let finder = service.finder_database(&db, true);
+        let stations = finder.get_stations_by_call_signs(&["KZZ34", "WXM39"]);
+        let kih30 = finder.get_stations_by_call_signs(&["KIH30"]);
+        assert_eq!(kih30[0].name, "Cold Springs Peak, CA");
+        assert_eq!(kih30[0].frequency, 162.550);
+        assert!(!finder.search("Lewes", None).contains(&kih30[0]));
+        assert!(finder
+            .search("El Paso Mountains", None)
+            .iter()
+            .any(|station| station.call_sign == "WNG659"));
+        let los_angeles = finder.search("Los Angeles", None);
+        let kwo37 = los_angeles.iter().find(|s| s.call_sign == "KWO37").unwrap();
+        assert_eq!(kwo37.name, "Mt. Lukens/Tujunga, CA");
+        assert_eq!(kwo37.frequency, 162.550);
+        assert!(!finder
+            .search("Columbus", None)
+            .iter()
+            .any(|station| station.call_sign == "WXM32"));
+        let phoenix = finder.search("phoenix", None);
+        let kec94 = phoenix.iter().find(|s| s.call_sign == "KEC94").unwrap();
+        assert_eq!(kec94.name, "South Mtn., AZ");
+        assert!(finder.search("South Mtn.", None).contains(kec94));
+        let pennsylvania = finder.search("PA", Some(10));
+        assert!(pennsylvania.iter().any(|s| s.call_sign == "KIH28"));
+        assert!(!pennsylvania.iter().any(|s| s.call_sign == "WWG41"));
+        assert!(finder
+            .search("Payson", None)
+            .iter()
+            .any(|s| s.call_sign == "WWG41"));
+        let entries = service.build_finder_entries(&stations, true, true);
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert!(!entry.available);
+            assert!(entry.label.ends_with(" - Stream availability unknown"));
+        }
+        assert_eq!(
+            http.request_log(),
+            [crate::weatherindex::WEATHERINDEX_DIRECTORY_URL]
+        );
     }
 
     #[test]

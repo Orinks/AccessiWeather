@@ -235,15 +235,12 @@ impl WeatherIndexClient {
 
     /// Live stream URLs for a call sign; empty on any failure (not cached).
     pub fn get_stream_urls(&self, call_sign: &str) -> Vec<String> {
+        if let Some(urls) = self.cached_stream_urls(call_sign) {
+            return urls;
+        }
         let normalized = call_sign.trim().to_uppercase();
         if normalized.is_empty() {
             return Vec::new();
-        }
-        if let Some(urls) = self.directory_stream_urls(&normalized) {
-            return urls;
-        }
-        if let Some(urls) = cached(&self.cache, &normalized, self.cache_ttl) {
-            return urls;
         }
         match self.fetch(&normalized) {
             Ok(payload) => {
@@ -256,6 +253,12 @@ impl WeatherIndexClient {
                 Vec::new()
             }
         }
+    }
+
+    pub(crate) fn cached_stream_urls(&self, call_sign: &str) -> Option<Vec<String>> {
+        let normalized = call_sign.trim().to_uppercase();
+        self.directory_stream_urls(&normalized)
+            .or_else(|| cached(&self.cache, &normalized, self.cache_ttl))
     }
 
     /// Station coverage metadata, or `None` when unavailable.
