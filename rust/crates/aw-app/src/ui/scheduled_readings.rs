@@ -1,7 +1,7 @@
 //! Scheduled Readings (Tools menu): the weather read aloud for up to five
-//! saved locations on a schedule, through the screen reader when one is
-//! running and the system voice otherwise. The schedule logic and the spoken
-//! text live in `aw_core::scheduled_reading`; this module owns the timer, the
+//! saved locations on a schedule, using the speech output chosen in Settings.
+//! The schedule logic and the spoken text live in `aw_core::scheduled_reading`;
+//! this module owns the timer, the
 //! fetch-and-speak step and the dialogs.
 
 use std::cell::RefCell;
@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aw_core::display::WeatherPresenter;
 use aw_core::model::WeatherData;
 use aw_core::scheduled_reading::{
-    compose_reading, interval_label, spoken_time, ReadingClock, ScheduledReading, INTERVAL_CHOICES,
-    MAX_SCHEDULED_READINGS,
+    compose_reading, interval_label, spoken_time, ReadingClock, ScheduledReading,
+    ScheduledSpeechOutput, INTERVAL_CHOICES, MAX_SCHEDULED_READINGS,
 };
 use chrono::{Local, NaiveDateTime};
 use wxdragon::prelude::*;
@@ -125,28 +125,39 @@ fn speak_reading(
     let (Some(state), Some(frame)) = (with_state(), main_frame()) else {
         return;
     };
-    let text = {
+    let (text, speech) = {
         let st = state.borrow();
         let settings = &st.config.settings;
         let presentation = WeatherPresenter::new(settings).present(data);
-        compose_reading(
+        let text = compose_reading(
             schedule,
             &presentation,
             &spoken_time(now, settings.time_format_12hour),
-        )
+        );
+        (text, settings.scheduled_reading_speech.clone())
     };
-    if crate::screen_reader::speak_aloud(&text) {
+    if crate::screen_reader::speak_aloud(&text, &speech) {
         return;
     }
+    let message = match speech.output {
+        ScheduledSpeechOutput::Automatic => NO_VOICE_MESSAGE.to_string(),
+        ScheduledSpeechOutput::ScreenReader => {
+            "Couldn't read the weather aloud: no screen reader is available.".to_string()
+        }
+        ScheduledSpeechOutput::System => format!(
+            "Couldn't read the weather aloud: {} is unavailable.",
+            crate::screen_reader::SYSTEM_READING_LABEL
+        ),
+    };
     if manual {
         message_box(
             &frame,
-            NO_VOICE_MESSAGE,
+            &message,
             "Read Now",
             MessageDialogStyle::OK | MessageDialogStyle::IconWarning,
         );
     } else {
-        set_status(NO_VOICE_MESSAGE);
+        set_status(&message);
     }
 }
 
@@ -200,9 +211,9 @@ pub(crate) fn show_scheduled_readings_dialog(parent: &Frame) {
         &dialog,
         &format!(
             "AccessiWeather can read the weather aloud on a schedule for up to \
-             {MAX_SCHEDULED_READINGS} saved locations. Readings use your screen reader \
-             when one is running, or your computer's voice otherwise. They play \
-             while AccessiWeather is running, including when it's in the tray."
+             {MAX_SCHEDULED_READINGS} saved locations. Choose the speech output in \
+             Settings, Audio. Readings play while AccessiWeather is running, \
+             including when it's in the tray."
         ),
     );
     root.add(&intro, 0, SizerFlag::All | SizerFlag::Expand, 10);

@@ -20,6 +20,47 @@ pub const INTERVAL_CHOICES: [i64; 7] = [15, 30, 60, 120, 180, 360, 720];
 
 pub const DEFAULT_INTERVAL_MINUTES: i64 = 60;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledSpeechOutput {
+    #[default]
+    Automatic,
+    ScreenReader,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledVoice {
+    pub name: String,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduledSpeech {
+    pub output: ScheduledSpeechOutput,
+    pub voice: Option<ScheduledVoice>,
+    pub rate: i32,
+    pub pitch: i32,
+}
+
+impl Default for ScheduledSpeech {
+    fn default() -> Self {
+        Self {
+            output: ScheduledSpeechOutput::Automatic,
+            voice: None,
+            rate: 50,
+            pitch: 50,
+        }
+    }
+}
+
+impl ScheduledSpeech {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// How late a reading may still start after its slot begins. A computer
 /// waking from sleep hours later skips the missed reading instead of
 /// speaking at a random time.

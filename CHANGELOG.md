@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- In Settings, Audio, choose how scheduled readings speak and preview the system voice, rate, and pitch before saving.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
