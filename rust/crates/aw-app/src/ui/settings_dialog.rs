@@ -427,8 +427,8 @@ impl SettingsDialog {
         let settings = self.collect_speech();
         let spoken = self
             .speech_preview
-            .borrow()
-            .as_ref()
+            .borrow_mut()
+            .as_mut()
             .is_some_and(|preview| {
                 preview
                     .speak(SPEECH_PREVIEW_TEXT, &settings, true)
