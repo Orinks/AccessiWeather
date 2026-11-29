@@ -168,6 +168,10 @@ impl StationDatabase {
         }
     }
 
+    pub(crate) fn uses_directory(&self) -> bool {
+        self.directory.is_some()
+    }
+
     /// The directory's stations, else this database's own list.
     fn current(&self) -> Cow<'_, [Station]> {
         if let Some(directory) = &self.directory {

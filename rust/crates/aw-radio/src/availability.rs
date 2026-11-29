@@ -237,14 +237,14 @@ impl StationAvailabilityService {
         self.build_finder_entries(stations, show_unavailable, false)
     }
 
-    /// The finder's station list: `db`, plus (with `include_unstreamed`)
-    /// every weather.gov transmitter not in the stream directory.
+    /// For the live directory, include weather.gov transmitters when requested.
+    /// An explicitly supplied station list is left as-is.
     pub fn finder_database(
         &self,
         db: &Arc<StationDatabase>,
         include_unstreamed: bool,
     ) -> Arc<StationDatabase> {
-        if !include_unstreamed {
+        if !include_unstreamed || !db.uses_directory() {
             return db.clone();
         }
         Arc::new(StationDatabase::with_stations(
@@ -262,21 +262,19 @@ impl StationAvailabilityService {
         show_unavailable: bool,
         include_unstreamed: bool,
     ) -> Vec<StationAvailabilityEntry> {
-        let directory_unavailable =
-            show_unavailable && include_unstreamed && !self.weatherindex.has_station_directory();
         let mut entries = Vec::new();
         for station in stations {
             let label = base_label(station);
-            if directory_unavailable
-                || self
-                    .weatherindex
-                    .get_stream_urls(&station.call_sign)
-                    .is_empty()
-            {
+            let stream_urls = if show_unavailable && include_unstreamed {
+                self.weatherindex.cached_stream_urls(&station.call_sign)
+            } else {
+                Some(self.weatherindex.get_stream_urls(&station.call_sign))
+            };
+            if stream_urls.as_ref().is_none_or(Vec::is_empty) {
                 if show_unavailable && include_unstreamed {
                     let (status, reason) = if station.is_out_of_service() {
                         ("Out of service", OUT_OF_SERVICE)
-                    } else if directory_unavailable {
+                    } else if stream_urls.is_none() {
                         ("Stream availability unknown", STREAM_AVAILABILITY_UNKNOWN)
                     } else {
                         ("No online stream", NO_ONLINE_STREAM)
