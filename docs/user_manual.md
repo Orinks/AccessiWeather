@@ -1365,7 +1365,9 @@ For each reading, choose:
 
 Readings land on the clock: every 30 minutes means on the hour and the half hour, and every 2 hours means midnight, 2:00, 4:00 and so on. A new or changed schedule waits for its next time rather than speaking right away. Use Read Now to hear a reading immediately.
 
-Readings use your screen reader when one is running. Otherwise they use your computer's built-in voice (Windows OneCore or SAPI voices, the macOS system voice, or Speech Dispatcher on Linux). AccessiWeather has to be running for readings to play, including when it is minimized to the tray. If your computer was asleep at a reading's time, that reading is skipped.
+In Settings > Audio > Scheduled reading speech, choose Automatic, Screen reader, or SAPI5 (System speech on macOS and Linux). Automatic is the default: it uses your screen reader when one is running and falls back to a system voice. The other options use only the selected output. With SAPI5 or System speech selected, choose a voice, rate, and pitch, then use Preview voice to hear your choices before selecting Save Settings. These settings also apply to Read Now.
+
+AccessiWeather has to be running for readings to play, including when it is minimized to the tray. If your computer was asleep at a reading's time, that reading is skipped.
 
 If you rename a location, its readings follow the new name; removing a location removes its readings.
 

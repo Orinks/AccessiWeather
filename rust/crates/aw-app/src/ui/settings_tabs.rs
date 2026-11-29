@@ -253,6 +253,7 @@ pub(crate) struct Controls {
     pub manage_sound_packs: Button,
     pub event_sounds_summary: StaticText,
     pub configure_event_sounds: Button,
+    pub scheduled_speech: ScheduledSpeechControls,
     // Data Sources
     pub data_source: Choice,
     pub source_settings_summary: TextCtrl,
@@ -666,6 +667,7 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
     event_sounds_section.add(&event_sounds_summary, 0, LRBE, 10);
     let configure_event_sounds = button(&audio, "Choose event sounds...");
     event_sounds_section.add(&configure_event_sounds, 0, LRB, 10);
+    let scheduled_speech = ScheduledSpeechControls::new(&audio, &sizer);
     finish_page(notebook, audio, sizer, TAB_LABELS[3]);
 
     // --- Data Sources (`settings_tabs/data_sources.py`) ---
@@ -1024,6 +1026,7 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         manage_sound_packs,
         event_sounds_summary,
         configure_event_sounds,
+        scheduled_speech,
         data_source,
         source_settings_summary,
         configure_source_settings,
@@ -1082,6 +1085,51 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
     };
     controls.set_names();
     controls
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScheduledSpeechControls {
+    pub output: Choice,
+    pub voice: Choice,
+    pub rate: SpinCtrl,
+    pub pitch: SpinCtrl,
+    pub preview: Button,
+}
+
+impl ScheduledSpeechControls {
+    fn new(parent: &ScrolledWindow, sizer: &BoxSizer) -> Self {
+        let section = create_section(parent, sizer, "Scheduled reading speech");
+        let (_, output) = labeled(parent, &section, "Speech &output:", false, 8, |p| {
+            choice(
+                p,
+                &[
+                    "Automatic (screen reader, then system speech)",
+                    "Screen reader",
+                    crate::screen_reader::SYSTEM_READING_LABEL,
+                ],
+            )
+        });
+        output.set_name("Scheduled reading speech output");
+        let (_, voice) = labeled(parent, &section, "&Voice:", true, 8, |p| choice(p, &[]));
+        voice.set_name("Scheduled reading voice");
+        let (_, rate) = labeled(parent, &section, "&Rate (percent):", false, 8, |p| {
+            spin(p, 0, 100, 50)
+        });
+        rate.set_name("Scheduled reading rate (percent)");
+        let (_, pitch) = labeled(parent, &section, "&Pitch (percent):", false, 8, |p| {
+            spin(p, 0, 100, 50)
+        });
+        pitch.set_name("Scheduled reading pitch (percent)");
+        let preview = button(parent, "Preview voi&ce");
+        section.add(&preview, 0, LRB, 10);
+        Self {
+            output,
+            voice,
+            rate,
+            pitch,
+            preview,
+        }
+    }
 }
 
 fn set_choice_items(choice: &Choice, items: &[String]) {
