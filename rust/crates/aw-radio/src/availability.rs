@@ -508,6 +508,13 @@ mod tests {
         let kec94 = phoenix.iter().find(|s| s.call_sign == "KEC94").unwrap();
         assert_eq!(kec94.name, "South Mtn., AZ");
         assert!(finder.search("South Mtn.", None).contains(kec94));
+        let pennsylvania = finder.search("PA", Some(10));
+        assert!(pennsylvania.iter().any(|s| s.call_sign == "KIH28"));
+        assert!(!pennsylvania.iter().any(|s| s.call_sign == "WWG41"));
+        assert!(finder
+            .search("Payson", None)
+            .iter()
+            .any(|s| s.call_sign == "WWG41"));
         let entries = service.build_finder_entries(&stations, true, true);
         assert_eq!(entries.len(), 2);
         for entry in entries {
