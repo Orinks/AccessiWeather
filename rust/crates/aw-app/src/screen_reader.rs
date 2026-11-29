@@ -161,24 +161,26 @@ fn system_voice(prism: &'static Prism) -> Option<Backend<'static>> {
 pub(crate) struct SystemReadingVoice {
     backend: Backend<'static>,
     voices: Vec<Voice>,
-    default_voice: Option<usize>,
-    selected_voice: Cell<Option<usize>>,
+    selected_voice: Option<usize>,
 }
 
 impl SystemReadingVoice {
     pub(crate) fn new() -> Option<Self> {
-        let backend = prism()?.create(READING_BACKEND).ok()?;
-        if let Err(e) = backend.initialize() {
-            tracing::debug!("{SYSTEM_READING_LABEL} unavailable: {e}");
-            return None;
-        }
+        Self::try_new()
+            .inspect_err(|e| tracing::debug!("{SYSTEM_READING_LABEL} unavailable: {e}"))
+            .ok()
+    }
+
+    fn try_new() -> prismer::Result<Self> {
+        let backend = prism()
+            .ok_or(prismer::Error::BackendNotAvailable)?
+            .create(READING_BACKEND)?;
+        backend.initialize()?;
         let voices = backend.voices().unwrap_or_default();
-        let default_voice = backend.voice().ok();
-        Some(Self {
+        Ok(Self {
             backend,
             voices,
-            default_voice,
-            selected_voice: Cell::new(None),
+            selected_voice: None,
         })
     }
 
@@ -190,17 +192,19 @@ impl SystemReadingVoice {
     }
 
     pub(crate) fn speak(
-        &self,
+        &mut self,
         text: &str,
         settings: &ScheduledSpeech,
         interrupt: bool,
     ) -> prismer::Result<()> {
         let selected = voice_id(&self.voices, settings.voice.as_ref());
-        if selected != self.selected_voice.get() {
-            if let Some(id) = selected.or(self.default_voice) {
+        match voice_update(self.selected_voice, selected) {
+            VoiceUpdate::Keep => {}
+            VoiceUpdate::Select(id) => {
                 self.backend.set_voice(id)?;
+                self.selected_voice = Some(id);
             }
-            self.selected_voice.set(selected);
+            VoiceUpdate::ResetBackend => *self = Self::try_new()?,
         }
         self.backend
             .set_rate(settings.rate.clamp(0, 100) as f32 / 100.0)?;
@@ -222,6 +226,21 @@ fn voice_id(voices: &[Voice], choice: Option<&ScheduledVoice>) -> Option<usize> 
         .map(|voice| voice.id)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum VoiceUpdate {
+    Keep,
+    Select(usize),
+    ResetBackend,
+}
+
+fn voice_update(current: Option<usize>, selected: Option<usize>) -> VoiceUpdate {
+    match selected {
+        _ if current == selected => VoiceUpdate::Keep,
+        Some(id) => VoiceUpdate::Select(id),
+        None => VoiceUpdate::ResetBackend,
+    }
+}
+
 /// Read using the saved scheduled-reading output. Only Automatic falls back.
 pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
     if text.trim().is_empty() {
@@ -233,7 +252,7 @@ pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
             if voice.is_none() {
                 *voice = SystemReadingVoice::new();
             }
-            voice.as_ref().is_some_and(|voice| {
+            voice.as_mut().is_some_and(|voice| {
                 voice
                     .speak(text, settings, false)
                     .map_err(|e| {
@@ -279,6 +298,15 @@ pub fn shutdown() {
     BACKEND.with(|b| b.borrow_mut().take());
     VOICE.with(|v| v.borrow_mut().take());
     READING_VOICE.with(|v| v.borrow_mut().take());
+}
+
+#[cfg(test)]
+#[test]
+fn returning_to_system_default_resets_even_after_selecting_voice_zero() {
+    assert_eq!(voice_update(None, None), VoiceUpdate::Keep);
+    assert_eq!(voice_update(None, Some(0)), VoiceUpdate::Select(0));
+    assert_eq!(voice_update(Some(0), Some(0)), VoiceUpdate::Keep);
+    assert_eq!(voice_update(Some(0), None), VoiceUpdate::ResetBackend);
 }
 
 #[cfg(test)]
