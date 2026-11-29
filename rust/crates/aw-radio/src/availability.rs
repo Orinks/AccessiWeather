@@ -5,7 +5,7 @@
 //! `noaa_radio/station_availability.py`. The cache file
 //! (`<config>/noaa_radio_availability.json`) is shared with the Python app.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -249,16 +249,22 @@ impl StationAvailabilityService {
             return db.clone();
         }
         let mut stations = db.get_all_stations();
+        let mut aliases = HashMap::new();
         if !self.weatherindex.has_station_directory() {
             for station in &mut stations {
                 if let Some(transmitter) = transmitters::find(&station.call_sign) {
-                    *station = transmitter.to_station();
+                    let official = transmitter.to_station();
+                    if station.name != official.name {
+                        aliases.insert(official.call_sign.clone(), station.name.clone());
+                    }
+                    *station = official;
                 }
             }
         }
-        Arc::new(StationDatabase::with_stations(
-            transmitters::with_unstreamed(stations),
-        ))
+        Arc::new(
+            StationDatabase::with_stations(transmitters::with_unstreamed(stations))
+                .with_search_aliases(aliases),
+        )
     }
 
     /// [`Self::build_entries`], except that with `include_unstreamed` (and
@@ -487,6 +493,10 @@ mod tests {
         let kih30 = finder.get_stations_by_call_signs(&["KIH30"]);
         assert_eq!(kih30[0].name, "Cold Springs Peak, CA");
         assert_eq!(kih30[0].frequency, 162.550);
+        let phoenix = finder.search("phoenix", None);
+        let kec94 = phoenix.iter().find(|s| s.call_sign == "KEC94").unwrap();
+        assert_eq!(kec94.name, "South Mtn., AZ");
+        assert!(finder.search("South Mtn.", None).contains(kec94));
         let entries = service.build_finder_entries(&stations, true, true);
         assert_eq!(entries.len(), 2);
         for entry in entries {

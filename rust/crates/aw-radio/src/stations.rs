@@ -121,6 +121,7 @@ fn take(stations: Vec<Station>, limit: Option<usize>) -> Vec<Station> {
 pub struct StationDatabase {
     stations: Vec<Station>,
     directory: Option<Arc<dyn StationDirectory>>,
+    search_aliases: HashMap<String, String>,
 }
 
 impl std::fmt::Debug for StationDatabase {
@@ -148,6 +149,7 @@ impl StationDatabase {
         Self {
             stations,
             directory: None,
+            search_aliases: HashMap::new(),
         }
     }
 
@@ -156,7 +158,13 @@ impl StationDatabase {
         Self {
             stations,
             directory: None,
+            search_aliases: HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_search_aliases(mut self, aliases: HashMap<String, String>) -> Self {
+        self.search_aliases = aliases;
+        self
     }
 
     /// Stations come from `directory`, falling back to the bundled list
@@ -241,7 +249,7 @@ impl StationDatabase {
         stations
     }
 
-    /// Search by call sign, city/name, state, or an explicit `lat, lon`.
+    /// Search by call sign, city/name (including aliases), state, or an explicit `lat, lon`.
     pub fn search(&self, query: &str, limit: Option<usize>) -> Vec<Station> {
         let normalized = query.trim();
         if normalized.is_empty() {
@@ -267,6 +275,10 @@ impl StationDatabase {
                 s.call_sign.to_uppercase().contains(&upper)
                     || upper == s.state.to_uppercase()
                     || s.name.to_lowercase().contains(&lower)
+                    || self
+                        .search_aliases
+                        .get(&s.call_sign)
+                        .is_some_and(|name| name.to_lowercase().contains(&lower))
             })
             .cloned()
             .collect();
