@@ -27,6 +27,13 @@ use crate::provider::{
 use crate::pyfmt::{self, truthy};
 use crate::transport::{self, CancelToken, StreamLimits};
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// How long an explanation stays cached. Python's `Cache` is created with
 /// `ai_cache_ttl`, but the explainer always stores with `ttl=300`.
 pub const EXPLANATION_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -529,7 +536,7 @@ impl AiExplainer {
             string(&self.effective_system_prompt(style)),
             string(&self.build_prompt(weather, location_name)),
         );
-        format!("ai_explanation:v2:{:x}", Sha256::digest(dumped.as_bytes()))
+        format!("ai_explanation:v2:{}", sha256_hex(dumped.as_bytes()))
     }
 
     /// `_text_product_cache_key`.
@@ -541,10 +548,10 @@ impl AiExplainer {
         style: ExplanationStyle,
     ) -> String {
         format!(
-            "ai_text_product:{}:{}:{product_type}:{location_name}:{:x}:{}",
+            "ai_text_product:{}:{}:{product_type}:{location_name}:{}:{}",
             self.provider.as_str(),
             self.effective_model(),
-            Sha256::digest(product_text.as_bytes()),
+            sha256_hex(product_text.as_bytes()),
             style.as_str()
         )
     }
