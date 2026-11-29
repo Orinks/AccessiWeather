@@ -172,10 +172,15 @@ impl FinderMode {
 }
 
 /// "State or territory" choices: the "all" entry, then every state in the
-/// station list as `"Texas (TX)"` (or the bare code when unnamed).
-/// Runs on the UI thread, so it only uses stations already in memory.
+/// finder as `"Texas (TX)"` (or the bare code when unnamed).
+/// Runs on the UI thread and never fetches the stream directory.
 pub fn state_choices(db: &StationDatabase) -> Vec<String> {
-    let states = db.state_codes();
+    let mut states = db.state_codes();
+    if db.uses_directory() {
+        states.extend(crate::transmitters::all().iter().map(|t| t.state.clone()));
+        states.sort();
+        states.dedup();
+    }
     std::iter::once(STATE_ALL_CHOICE.to_string())
         .chain(states.iter().map(|s| format_state_choice(s)))
         .collect()
