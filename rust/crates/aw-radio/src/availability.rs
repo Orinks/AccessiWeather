@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 
 use crate::stations::{Station, StationDatabase};
+use crate::transmitters;
 use crate::weatherindex::WeatherIndexClient;
 
 pub const AVAILABILITY_FILE_NAME: &str = "noaa_radio_availability.json";
@@ -247,8 +248,16 @@ impl StationAvailabilityService {
         if !include_unstreamed || !db.uses_directory() {
             return db.clone();
         }
+        let mut stations = db.get_all_stations();
+        if !self.weatherindex.has_station_directory() {
+            for station in &mut stations {
+                if let Some(transmitter) = transmitters::find(&station.call_sign) {
+                    *station = transmitter.to_station();
+                }
+            }
+        }
         Arc::new(StationDatabase::with_stations(
-            crate::transmitters::with_unstreamed(db.get_all_stations()),
+            transmitters::with_unstreamed(stations),
         ))
     }
 
@@ -475,6 +484,9 @@ mod tests {
         let db = Arc::new(StationDatabase::with_directory(weatherindex));
         let finder = service.finder_database(&db, true);
         let stations = finder.get_stations_by_call_signs(&["KZZ34", "WXM39"]);
+        let kih30 = finder.get_stations_by_call_signs(&["KIH30"]);
+        assert_eq!(kih30[0].name, "Cold Springs Peak, CA");
+        assert_eq!(kih30[0].frequency, 162.550);
         let entries = service.build_finder_entries(&stations, true, true);
         assert_eq!(entries.len(), 2);
         for entry in entries {
