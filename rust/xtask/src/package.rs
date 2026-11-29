@@ -8,7 +8,7 @@
 //! Each artifact gets a `<name>.sha256` beside it.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -682,12 +682,25 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
 /// `<name>.sha256` in `sha256sum` format.
 fn write_sha256(path: &Path) -> Result<()> {
     let mut hasher = Sha256::new();
-    std::io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    let mut file = fs::File::open(path)?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     let name = path
         .file_name()
         .expect("artifact has a name")
         .to_string_lossy();
+    let digest = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     let mut sum = fs::File::create(format!("{}.sha256", path.display()))?;
-    writeln!(sum, "{:x}  {name}", hasher.finalize())?;
+    writeln!(sum, "{digest}  {name}")?;
     Ok(())
 }
