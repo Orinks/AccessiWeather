@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Desktop forecast discussion notifications no longer wait for a full weather refresh.
+- Switching locations on desktop no longer repeats forecast discussion notifications from cached forecasts.
 - On iOS, weather alert notifications now sync right away when you change settings or locations and keep alerting while moving within the same zone.
 - Show unavailable stations still lists NOAA Weather Radio transmitters when the online stream directory can't load.
 - VoiceOver now reads the empty-search error when you click Search in Add Location.

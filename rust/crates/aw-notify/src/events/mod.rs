@@ -374,6 +374,10 @@ impl NotificationEventManager {
         data: &WeatherData,
         location_name: &str,
     ) -> (Option<NotificationEvent>, bool) {
+        // Disk cache entries always carry a saved timestamp but no forecast office.
+        if data.stale_since.is_some() {
+            return (None, false);
+        }
         let Some(issuance_time) = data.discussion_issuance_time else {
             return (None, false);
         };
@@ -889,6 +893,45 @@ mod tests {
         assert!(m
             .check_polled_discussion(&data("OKX", 18), &s, now_utc)
             .is_none());
+    }
+
+    #[test]
+    fn cached_discussion_does_not_repeat_office_poll_notification() {
+        use aw_store::weather_cache::WeatherDataCache;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = WeatherDataCache::new(dir.path(), 180).unwrap();
+        let settings = settings(|s| s.notify_discussion_update = true);
+        let now = local("2026-01-20T19:00:00+00:00");
+        let now_utc = now.with_timezone(&Utc);
+        let mut manager = NotificationEventManager::new(None, now_utc);
+        let mut data = WeatherData::new(Location::new("Home", 39.0, -75.0));
+        data.discussion_issuance_time = Some(now - Duration::hours(2));
+        data.discussion = Some("Initial discussion.".into());
+        assert!(manager
+            .check_for_events(&data, &settings, "Home", now)
+            .is_empty());
+
+        data.location.cwa_office = Some("PHI".into());
+        assert!(manager
+            .check_polled_discussion(&data, &settings, now_utc)
+            .is_none());
+        data.discussion_issuance_time = Some(now - Duration::hours(1));
+        data.discussion = Some("Updated discussion.".into());
+        assert!(manager
+            .check_polled_discussion(&data, &settings, now_utc)
+            .is_some());
+        cache.store(&data.location, &data, now_utc);
+
+        let cached = cache.load(&data.location, true, now_utc).unwrap();
+        assert!(!cached.stale);
+        assert!(cached.location.cwa_office.is_none());
+        assert!(manager
+            .check_for_events(&cached, &settings, "Home", now)
+            .is_empty());
+        assert!(manager
+            .check_for_events(&data, &settings, "Home", now)
+            .is_empty());
     }
 
     #[test]
