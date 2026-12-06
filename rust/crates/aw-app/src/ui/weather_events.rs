@@ -21,7 +21,8 @@ use aw_core::model::EnvironmentalConditions;
 use aw_core::model::{Location, TextProduct, WeatherAlert, WeatherData};
 use aw_core::settings::AppSettings;
 use aw_notify::events::window::{
-    process_notification_events, CachedProducts, EventCenterEntry, EVENT_TOAST_TIMEOUT_SECONDS,
+    process_discussion_poll, process_notification_events, CachedProducts, EventCenterEntry,
+    EventDispatch, EVENT_TOAST_TIMEOUT_SECONDS,
 };
 use aw_notify::{
     sound, AirQualityAlertTracker, AlertDispatch, AlertManager, AlertNotificationSystem,
@@ -45,8 +46,8 @@ pub(crate) enum WeatherUpdate<'a> {
     },
     /// `on_notification_event_data_received`: the 60 s lightweight poll
     /// (`WeatherClient::get_notification_event_data`, which also owns the
-    /// minutely polling cadence and the NWS cancel confirmation). Only
-    /// alerts and their lifecycle changes are processed here.
+    /// minutely polling cadence and the NWS cancel confirmation). Processes
+    /// alerts, their lifecycle changes, and the selected location's discussion.
     EventPoll { weather_data: &'a WeatherData },
     /// Alerts for the other saved locations, polled with `EventPoll` when
     /// `alert_notifications_all_locations` is on. Each carries the
@@ -234,12 +235,7 @@ impl Notifications {
             &mut self.suppress_startup,
             now,
         );
-        for entry in &events.event_center {
-            sinks.event_center(entry);
-        }
-        for toast in &events.toasts {
-            self.send(sinks, toast);
-        }
+        self.deliver_events(sinks, events);
         let location_name = location.map_or(weather_data.location.name.as_str(), |l| &l.name);
         self.check_air_quality(
             sinks,
@@ -252,11 +248,22 @@ impl Notifications {
         }
     }
 
+    fn deliver_events(&self, sinks: &mut dyn Sinks, events: EventDispatch) {
+        for entry in &events.event_center {
+            sinks.event_center(entry);
+        }
+        for toast in &events.toasts {
+            self.send(sinks, toast);
+        }
+    }
+
     /// `on_notification_event_data_received`.
     pub(crate) fn event_poll(
         &mut self,
         sinks: &mut dyn Sinks,
         weather_data: &WeatherData,
+        settings: &AppSettings,
+        location: Option<&Location>,
         now: DateTime<Utc>,
     ) {
         if let Some(alerts) = weather_data.alerts.as_ref().filter(|a| a.has_alerts()) {
@@ -267,6 +274,21 @@ impl Notifications {
         }
         let dispatch = self.alerts.on_event_poll(weather_data, now);
         self.deliver_alerts(sinks, dispatch);
+        if location.is_some_and(|location| {
+            let polled = &weather_data.location;
+            location.name == polled.name
+                && location.latitude == polled.latitude
+                && location.longitude == polled.longitude
+        }) {
+            let events = process_discussion_poll(
+                &mut self.events,
+                weather_data,
+                settings,
+                self.suppress_startup,
+                now,
+            );
+            self.deliver_events(sinks, events);
+        }
     }
 
     /// Air quality alert for one location: an Event Center line, then the
@@ -507,7 +529,13 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
         }
         WeatherUpdate::EventPoll { weather_data } => {
             with_notifications(&app, |n| {
-                n.event_poll(&mut AppSinks, weather_data, Utc::now())
+                n.event_poll(
+                    &mut AppSinks,
+                    weather_data,
+                    &app.settings,
+                    app.location.as_ref(),
+                    Utc::now(),
+                )
             });
         }
         WeatherUpdate::OtherLocationsPoll { polls } => {
@@ -682,7 +710,13 @@ mod tests {
                             time(&expected["local_now"]),
                         );
                     }
-                    "poll" => n.event_poll(&mut rec, &from(&step["weather"]), now),
+                    "poll" => n.event_poll(
+                        &mut rec,
+                        &from(&step["weather"]),
+                        &settings,
+                        Some(&home),
+                        now,
+                    ),
                     "error" => window_sound(&mut rec, &settings, "fetch_error"),
                     "climate_dialog" => n.daily_climate_from_dialog(
                         &mut rec,
@@ -705,6 +739,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn discussion_poll_notifies_before_full_refresh_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = AppSettings {
+            notify_discussion_update: true,
+            sound_enabled: false,
+            ..AppSettings::default()
+        };
+        let location = Location::new("Home", 39.0, -75.0);
+        let first: DateTime<FixedOffset> = "2026-10-20T14:35:00+00:00".parse().unwrap();
+        let mut n = Notifications::new(
+            RuntimeState::open(dir.path()),
+            &settings,
+            None,
+            first.with_timezone(&Utc),
+        );
+        let mut rec = Recorded::default();
+        let mut data = WeatherData::new(location.clone());
+        data.discussion_issuance_time = Some(first);
+        data.discussion = Some("Initial forecast discussion.".into());
+        n.displayed(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            CachedProducts::default(),
+            false,
+            first,
+        );
+        assert!(rec.toasts.is_empty());
+        assert!(rec.event_center.is_empty());
+
+        let next = first + chrono::Duration::minutes(1);
+        data.discussion_issuance_time = Some(next);
+        data.discussion = Some("An updated forecast discussion.".into());
+        settings.notify_discussion_update = false;
+        n.event_poll(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            next.with_timezone(&Utc),
+        );
+        assert!(rec.toasts.is_empty());
+        assert!(rec.event_center.is_empty());
+
+        settings.notify_discussion_update = true;
+        n.event_poll(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            next.with_timezone(&Utc),
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.toasts[0]["title"], "Forecast Discussion Updated");
+        assert_eq!(rec.toasts[0]["sound_event"], "discussion_update");
+        assert_eq!(rec.event_center.len(), 1);
+        assert_eq!(
+            rec.event_center[0]["category"],
+            "Forecast Discussion Updated"
+        );
+
+        n.displayed(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            CachedProducts::default(),
+            false,
+            next + chrono::Duration::minutes(1),
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.event_center.len(), 1);
     }
 
     fn poor_air(location: &str) -> WeatherData {
@@ -842,6 +952,8 @@ mod tests {
         n.event_poll(
             &mut Recorded::default(),
             &from(&steps[1]["weather"]),
+            &settings,
+            location.as_ref(),
             poll_now,
         );
 

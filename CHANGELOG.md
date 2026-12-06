@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- Desktop forecast discussion notifications no longer wait for a full weather refresh.
 - On iOS, weather alert notifications now sync right away when you change settings or locations and keep alerting while moving within the same zone.
 - Show unavailable stations still lists NOAA Weather Radio transmitters when the online stream directory can't load.
 - VoiceOver now reads the empty-search error when you click Search in Add Location.

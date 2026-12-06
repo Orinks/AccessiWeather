@@ -337,6 +337,26 @@ impl NotificationEventManager {
         events
     }
 
+    fn check_polled_discussion(
+        &mut self,
+        data: &WeatherData,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
+    ) -> Option<NotificationEvent> {
+        if !settings.notify_discussion_update
+            || data.discussion_issuance_time <= self.state.last_discussion_issuance_time
+        {
+            return None;
+        }
+        let event = self.check_discussion_update(
+            data.discussion_issuance_time,
+            data.discussion.as_deref(),
+            &data.location.name,
+        );
+        self.save_state(now);
+        event
+    }
+
     fn check_discussion_update(
         &mut self,
         issuance_time: Option<Timestamp>,
@@ -349,7 +369,10 @@ impl NotificationEventManager {
             self.state.last_discussion_text = text.map(str::to_string);
             return None;
         };
-        if issuance_time <= last {
+        if issuance_time < last {
+            return None;
+        }
+        if issuance_time == last {
             self.state.last_discussion_text = text.map(str::to_string);
             return None;
         }
