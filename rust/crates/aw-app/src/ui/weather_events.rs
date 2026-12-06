@@ -423,6 +423,15 @@ fn with_notifications<R>(app: &AppContext, f: impl FnOnce(&mut Notifications) ->
     })
 }
 
+fn invalidate_cached_discussion(products: &ForecastProductService, weather_data: &WeatherData) {
+    if let (Some(office), Some(issuance)) = (
+        weather_data.location.cwa_office.as_deref(),
+        weather_data.discussion_issuance_time,
+    ) {
+        products.invalidate_older_discussion(office, issuance);
+    }
+}
+
 /// The text products the refresh pre-warmed for the current location
 /// (`_check_hwo_from_cache`, `_check_sps_from_cache`,
 /// `_check_daily_climate_from_cache`).
@@ -514,6 +523,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             play_refresh_sound,
         } => {
             tracing::debug!("Weather shown for {location_name}");
+            invalidate_cached_discussion(&app.products, weather_data);
             let products = CachedTextProducts::peek(&app.products, app.location.as_ref());
             with_notifications(&app, |n| {
                 n.displayed(
@@ -528,6 +538,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             });
         }
         WeatherUpdate::EventPoll { weather_data } => {
+            invalidate_cached_discussion(&app.products, weather_data);
             with_notifications(&app, |n| {
                 n.event_poll(
                     &mut AppSinks,
