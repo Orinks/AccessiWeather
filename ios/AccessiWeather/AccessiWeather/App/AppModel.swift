@@ -86,7 +86,6 @@ final class AppModel: ObservableObject {
             report = nil
             if selectedLocation != nil {
                 Task { await refresh() }
-                return
             }
         }
         Task { await syncPush() }
