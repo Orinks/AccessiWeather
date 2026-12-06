@@ -244,6 +244,7 @@ fn event_scenarios_match_python() {
         let store = RuntimeState::open(dir.path());
         let mut manager: Option<NotificationEventManager> = None;
         let mut suppress = true;
+        let mut last_office = None;
         for (i, (step, expected)) in sc["steps"]
             .as_array()
             .unwrap()
@@ -313,11 +314,25 @@ fn event_scenarios_match_python() {
                 expected["suppress_after"],
                 "{ctx} suppression flag"
             );
-            assert_eq!(
-                state_text(dir.path()),
-                expected["state"],
-                "{ctx} state file"
-            );
+            if let Some(office) = step["weather"]["location"]["cwa_office"].as_str() {
+                last_office = Some(office);
+            }
+            let mut state = state_text(dir.path());
+            if let Some(raw) = state.as_str() {
+                let mut value: Value = serde_json::from_str(raw).unwrap();
+                let events = value["notification_events"].as_object_mut().unwrap();
+                // The Python fixture stores one discussion baseline; compare the
+                // last office's baseline in that shape.
+                if let Some(offices) = events.remove("discussions_by_office") {
+                    let baseline = &offices[last_office.unwrap()];
+                    let issued = local(&baseline["issuance_time"]);
+                    events.get_mut("discussion").unwrap()["last_issuance_time"] =
+                        json!(py::isoformat(&issued));
+                    events.get_mut("discussion").unwrap()["last_text"] = baseline["text"].clone();
+                    state = json!(py::json_dumps_indent2(&value));
+                }
+            }
+            assert_eq!(state, expected["state"], "{ctx} state file");
         }
     }
 }
