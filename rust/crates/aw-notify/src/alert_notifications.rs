@@ -321,8 +321,7 @@ impl AlertNotificationSystem {
     }
 
     /// The lightweight 60-second event poll (`on_notification_event_data_received`):
-    /// alert processing, then lifecycle toasts. Discussion and other events
-    /// only run after full refreshes.
+    /// alert processing, then lifecycle toasts.
     pub fn on_event_poll(&mut self, data: &WeatherData, now: DateTime<Utc>) -> AlertDispatch {
         let mut dispatch = match &data.alerts {
             Some(alerts) if alerts.has_alerts() => self.process_and_notify(alerts, now),

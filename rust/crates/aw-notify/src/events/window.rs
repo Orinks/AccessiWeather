@@ -11,7 +11,7 @@ use aw_core::settings::AppSettings;
 use chrono::{DateTime, FixedOffset, Utc};
 use regex::Regex;
 
-use super::NotificationEventManager;
+use super::{NotificationEvent, NotificationEventManager};
 use crate::activation::ActivationRequest;
 use crate::py;
 use crate::Toast;
@@ -71,6 +71,29 @@ pub struct EventDispatch {
 }
 
 impl EventDispatch {
+    fn push_weather_event(
+        &mut self,
+        event: &NotificationEvent,
+        settings: &AppSettings,
+        suppress_startup: bool,
+    ) {
+        let activation = if event.event_type == "discussion_update" {
+            if suppress_startup {
+                return;
+            }
+            ActivationRequest::discussion()
+        } else {
+            ActivationRequest::generic_fallback()
+        };
+        self.push(
+            &event.title,
+            &event.message,
+            &event.sound_event,
+            settings.sound_enabled,
+            activation,
+        );
+    }
+
     fn push(
         &mut self,
         title: &str,
@@ -95,6 +118,20 @@ impl EventDispatch {
             activation: Some(activation),
         });
     }
+}
+
+pub fn process_discussion_poll(
+    manager: &mut NotificationEventManager,
+    weather_data: &WeatherData,
+    settings: &AppSettings,
+    suppress_startup: bool,
+    now: DateTime<Utc>,
+) -> EventDispatch {
+    let mut out = EventDispatch::default();
+    if let Some(event) = manager.check_polled_discussion(weather_data, settings, now) {
+        out.push_weather_event(&event, settings, suppress_startup);
+    }
+    out
 }
 
 /// `process_notification_events`, run after each full weather refresh.
@@ -131,10 +168,7 @@ pub fn process_notification_events(
     let now_utc = now.with_timezone(&Utc);
     let suppress = *suppress_startup;
 
-    let mut events = manager.check_for_events(weather_data, settings, &location.name, now);
-    if suppress {
-        events.retain(|e| e.event_type != "discussion_update");
-    }
+    let events = manager.check_for_events(weather_data, settings, &location.name, now);
 
     let has_cwa = location
         .cwa_office
@@ -196,18 +230,7 @@ pub fn process_notification_events(
     }
 
     for event in events {
-        let activation = if event.event_type == "discussion_update" {
-            ActivationRequest::discussion()
-        } else {
-            ActivationRequest::generic_fallback()
-        };
-        out.push(
-            &event.title,
-            &event.message,
-            &event.sound_event,
-            settings.sound_enabled,
-            activation,
-        );
+        out.push_weather_event(&event, settings, suppress);
     }
     out
 }

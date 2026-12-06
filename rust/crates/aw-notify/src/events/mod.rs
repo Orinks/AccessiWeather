@@ -10,7 +10,7 @@ pub mod minutely;
 pub mod text;
 pub mod window;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use aw_core::model::{
     CurrentConditions, Location, MinutelyPrecipitationForecast, TextProduct, Timestamp,
@@ -18,6 +18,7 @@ use aw_core::model::{
 };
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::py::{self, PyDateTime};
@@ -260,17 +261,29 @@ pub fn legacy_shape_to_runtime_section(data: &Map<String, Value>) -> Map<String,
 pub struct NotificationEventManager {
     store: Option<RuntimeState>,
     pub state: NotificationState,
+    discussions_by_office: BTreeMap<String, DiscussionBaseline>,
     /// In-memory only, like Python: a restart re-evaluates against content.
     last_product_notified_at: HashMap<(&'static str, String), DateTime<Utc>>,
     sps_cold_started: HashSet<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct DiscussionBaseline {
+    issuance_time: Option<Timestamp>,
+    text: Option<String>,
 }
 
 impl NotificationEventManager {
     /// `store: None` keeps state in memory only (`state_file=None`).
     pub fn new(store: Option<RuntimeState>, now: DateTime<Utc>) -> Self {
         let mut state = NotificationState::default();
+        let mut discussions_by_office = BTreeMap::new();
         if let Some(store) = &store {
             let section = store.load_section(Section::NotificationEvents, now);
+            if let Some(discussions) = section.get("discussions_by_office") {
+                discussions_by_office =
+                    serde_json::from_value(discussions.clone()).unwrap_or_default();
+            }
             match runtime_section_to_legacy_shape(&section)
                 .and_then(|d| NotificationState::from_legacy(&d))
             {
@@ -281,6 +294,7 @@ impl NotificationEventManager {
         Self {
             store,
             state,
+            discussions_by_office,
             last_product_notified_at: HashMap::new(),
             sps_cold_started: HashSet::new(),
         }
@@ -288,7 +302,13 @@ impl NotificationEventManager {
 
     fn save_state(&self, now: DateTime<Utc>) {
         if let Some(store) = &self.store {
-            let section = legacy_shape_to_runtime_section(&self.state.to_legacy());
+            let mut section = legacy_shape_to_runtime_section(&self.state.to_legacy());
+            if !self.discussions_by_office.is_empty() {
+                section.insert(
+                    "discussions_by_office".into(),
+                    json!(self.discussions_by_office),
+                );
+            }
             store.save_section(Section::NotificationEvents, &section, None, now);
         }
     }
@@ -305,11 +325,7 @@ impl NotificationEventManager {
     ) -> Vec<NotificationEvent> {
         let mut events = Vec::new();
         if settings.notify_discussion_update {
-            events.extend(self.check_discussion_update(
-                data.discussion_issuance_time,
-                data.discussion.as_deref(),
-                location_name,
-            ));
+            events.extend(self.check_discussion_update(data, location_name).0);
         }
         if settings.notify_severe_risk_change {
             if let Some(current) = &data.current {
@@ -337,26 +353,81 @@ impl NotificationEventManager {
         events
     }
 
-    fn check_discussion_update(
+    fn check_polled_discussion(
         &mut self,
-        issuance_time: Option<Timestamp>,
-        text: Option<&str>,
-        location_name: &str,
+        data: &WeatherData,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
     ) -> Option<NotificationEvent> {
-        let issuance_time = issuance_time?;
-        let Some(last) = self.state.last_discussion_issuance_time else {
-            self.state.last_discussion_issuance_time = Some(issuance_time);
-            self.state.last_discussion_text = text.map(str::to_string);
-            return None;
-        };
-        if issuance_time <= last {
-            self.state.last_discussion_text = text.map(str::to_string);
+        if !settings.notify_discussion_update {
             return None;
         }
-        let summary =
-            text::summarize_discussion_change(self.state.last_discussion_text.as_deref(), text);
-        self.state.last_discussion_issuance_time = Some(issuance_time);
-        self.state.last_discussion_text = text.map(str::to_string);
+        let (event, advanced) = self.check_discussion_update(data, &data.location.name);
+        if advanced {
+            self.save_state(now);
+        }
+        event
+    }
+
+    fn check_discussion_update(
+        &mut self,
+        data: &WeatherData,
+        location_name: &str,
+    ) -> (Option<NotificationEvent>, bool) {
+        // Disk cache entries always carry a saved timestamp but no forecast office.
+        if data.stale_since.is_some() {
+            return (None, false);
+        }
+        let Some(issuance_time) = data.discussion_issuance_time else {
+            return (None, false);
+        };
+        let text = data.discussion.as_deref();
+        let (last_issuance, last_text) = match data.location.cwa_office.as_deref() {
+            Some(office) if !office.is_empty() => {
+                let office = office.to_ascii_uppercase();
+                let baseline = self
+                    .discussions_by_office
+                    .entry(office.clone())
+                    .or_insert_with(|| {
+                        let product_code = format!("AFD{office}");
+                        if self
+                            .state
+                            .last_discussion_text
+                            .as_deref()
+                            .is_some_and(|text| {
+                                text.lines().take(6).any(|line| line.trim() == product_code)
+                            })
+                        {
+                            DiscussionBaseline {
+                                issuance_time: self.state.last_discussion_issuance_time.take(),
+                                text: self.state.last_discussion_text.take(),
+                            }
+                        } else {
+                            DiscussionBaseline::default()
+                        }
+                    });
+                (&mut baseline.issuance_time, &mut baseline.text)
+            }
+            _ => (
+                &mut self.state.last_discussion_issuance_time,
+                &mut self.state.last_discussion_text,
+            ),
+        };
+        let Some(last) = *last_issuance else {
+            *last_issuance = Some(issuance_time);
+            *last_text = text.map(str::to_string);
+            return (None, true);
+        };
+        if issuance_time < last {
+            return (None, false);
+        }
+        if issuance_time == last {
+            *last_text = text.map(str::to_string);
+            return (None, false);
+        }
+        let summary = text::summarize_discussion_change(last_text.as_deref(), text);
+        *last_issuance = Some(issuance_time);
+        *last_text = text.map(str::to_string);
         if summary.is_none()
             && text::is_no_change_summary(
                 text::what_has_changed_section(text.unwrap_or("")).as_deref(),
@@ -365,7 +436,7 @@ impl NotificationEventManager {
             tracing::info!(
                 "Discussion issuance advanced for {location_name}, but AFD says no changes; state updated without notification"
             );
-            return None;
+            return (None, true);
         }
         let issued = text::extract_discussion_issued_time_label(text)
             .unwrap_or_else(|| text::format_issuance_time_label(&issuance_time));
@@ -376,12 +447,15 @@ impl NotificationEventManager {
             message.push(' ');
             message.push_str(&summary);
         }
-        Some(NotificationEvent::new(
-            "discussion_update",
-            "Forecast Discussion Updated",
-            message,
-            "discussion_update",
-        ))
+        (
+            Some(NotificationEvent::new(
+                "discussion_update",
+                "Forecast Discussion Updated",
+                message,
+                "discussion_update",
+            )),
+            true,
+        )
     }
 
     fn check_severe_risk_change(
@@ -779,6 +853,85 @@ mod tests {
             e[0].message,
             "Severe weather risk for Home has increased from low to high (risk index: 65)."
         );
+    }
+
+    #[test]
+    fn discussion_offices_keep_separate_baselines_across_poll_refresh_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = settings(|s| s.notify_discussion_update = true);
+        let now = local("2026-01-20T19:00:00+00:00");
+        let now_utc = now.with_timezone(&Utc);
+        let open = || NotificationEventManager::new(Some(RuntimeState::open(dir.path())), now_utc);
+        let data = |office: &str, hour: i64| {
+            let mut data = WeatherData::default();
+            data.location.cwa_office = Some(office.into());
+            data.discussion_issuance_time = Some(now + Duration::hours(hour - 19));
+            data.discussion = Some(format!("Discussion issued at {hour} UTC"));
+            data
+        };
+        let mut m = open();
+        assert!(m
+            .check_for_events(&data("PHI", 14), &s, "Home", now)
+            .is_empty());
+        assert!(m
+            .check_polled_discussion(&data("OKX", 18), &s, now_utc)
+            .is_none());
+        let mut m = open();
+        assert_eq!(
+            m.check_polled_discussion(&data("PHI", 15), &s, now_utc)
+                .unwrap()
+                .event_type,
+            "discussion_update"
+        );
+        assert!(m
+            .check_for_events(&data("PHI", 15), &s, "Home", now)
+            .is_empty());
+        assert_eq!(
+            m.check_for_events(&data("PHI", 16), &s, "Home", now).len(),
+            1
+        );
+        assert!(m
+            .check_polled_discussion(&data("OKX", 18), &s, now_utc)
+            .is_none());
+    }
+
+    #[test]
+    fn cached_discussion_does_not_repeat_office_poll_notification() {
+        use aw_store::weather_cache::WeatherDataCache;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = WeatherDataCache::new(dir.path(), 180).unwrap();
+        let settings = settings(|s| s.notify_discussion_update = true);
+        let now = local("2026-01-20T19:00:00+00:00");
+        let now_utc = now.with_timezone(&Utc);
+        let mut manager = NotificationEventManager::new(None, now_utc);
+        let mut data = WeatherData::new(Location::new("Home", 39.0, -75.0));
+        data.discussion_issuance_time = Some(now - Duration::hours(2));
+        data.discussion = Some("Initial discussion.".into());
+        assert!(manager
+            .check_for_events(&data, &settings, "Home", now)
+            .is_empty());
+
+        data.location.cwa_office = Some("PHI".into());
+        assert!(manager
+            .check_polled_discussion(&data, &settings, now_utc)
+            .is_none());
+        data.discussion_issuance_time = Some(now - Duration::hours(1));
+        data.discussion = Some("Updated discussion.".into());
+        assert!(manager
+            .check_polled_discussion(&data, &settings, now_utc)
+            .is_some());
+        cache.store(&data.location, &data, now_utc);
+
+        let cached = cache.load(&data.location, true, now_utc).unwrap();
+        assert!(!cached.stale);
+        assert!(cached.location.cwa_office.is_none());
+        assert!(manager
+            .check_for_events(&cached, &settings, "Home", now)
+            .is_empty());
+        assert!(manager
+            .check_for_events(&data, &settings, "Home", now)
+            .is_empty());
     }
 
     #[test]

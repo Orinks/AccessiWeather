@@ -149,6 +149,17 @@ impl ForecastProductService {
         }
     }
 
+    /// Discard the current AFD when a weather refresh observes a newer issuance.
+    pub fn invalidate_older_discussion(&self, cwa_office: &str, issuance: Timestamp) {
+        let key = Self::current_key("AFD", cwa_office);
+        let mut cache = self.cache.lock().unwrap();
+        if let Some((_, Cached::Current(result))) = cache.get(&key) {
+            if result.first().and_then(|product| product.issuance_time) < Some(issuance) {
+                cache.remove(&key);
+            }
+        }
+    }
+
     /// Cached or freshly fetched product history (`get_history`); a separate
     /// namespace from current products.
     pub fn get_history(
