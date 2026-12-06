@@ -162,4 +162,13 @@ final class SettingsStore: ObservableObject {
         alertNotificationsEnabled || notifyDiscussionUpdates || notifyHazardousWeatherOutlook
             || notifySpecialWeatherStatements || notifyPrecipitationStart || notifyPrecipitationStop
     }
+
+    var pushSeverities: [String] {
+        guard alertNotificationsEnabled else { return [] }
+        return ["extreme", "severe", "moderate", "minor"].filter { wantsNotification(forSeverity: $0) }
+    }
+
+    var pushNotifyUnknown: Bool {
+        alertNotificationsEnabled && wantsNotification(forSeverity: "unknown")
+    }
 }

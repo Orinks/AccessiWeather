@@ -105,9 +105,10 @@ async function register(request: Request, env: Env): Promise<Response> {
       rows.push({ ...prior, id: location.id, name: location.name });
     } else {
       const point = await pointInfo(env.NWS_USER_AGENT, latitude, longitude);
-      // A current location that moved notifies Extreme and Severe alerts already active where it arrived.
-      const baseline = location.current ? ARRIVAL_BASELINE : 0;
-      rows.push({ id: location.id, name: location.name, latitude, longitude, zones: point.zones.join(","), office: point.office, baselined: baseline, pw_baselined: baseline, minutely_signature: null });
+      const zones = point.zones.join(",");
+      const baselined = resolveBaseline(prior, zones, location.current);
+      const pwBaselined = location.current ? ARRIVAL_BASELINE : 0;
+      rows.push({ id: location.id, name: location.name, latitude, longitude, zones, office: point.office, baselined, pw_baselined: pwBaselined, minutely_signature: null });
     }
   }
   const pwKey = registration.pirateWeatherKey ? await encryptText(env.KEY_ENCRYPTION_KEY, registration.pirateWeatherKey) : null;
@@ -139,9 +140,29 @@ async function providerToken(env: Env, now: number): Promise<string> {
   return token;
 }
 
-function alertExpiration(alert: NwsAlert, now: number): number {
-  const end = Date.parse(alert.ends ?? alert.expires ?? "");
-  return Math.floor((Number.isNaN(end) ? now + 6 * 3_600_000 : end) / 1000);
+function sameZones(a: string, b: string): boolean {
+  const normalize = (zones: string) => zones.split(",").filter(Boolean).sort().join(",");
+  const left = normalize(a);
+  return left !== "" && left === normalize(b);
+}
+
+/** Keeps NWS baselined state when a current location moves within the same NWS zones. */
+export function resolveBaseline(
+  prior: { zones: string; baselined: number } | undefined,
+  nextZones: string,
+  isCurrent: boolean,
+): number {
+  if (prior && prior.baselined === 1 && sameZones(prior.zones, nextZones)) return 1;
+  return isCurrent ? ARRIVAL_BASELINE : 0;
+}
+
+export function alertExpiration(alert: NwsAlert, now: number): number {
+  const future = [alert.ends, alert.expires]
+    .filter((v): v is string => v !== null)
+    .map(Date.parse)
+    .filter((t) => !Number.isNaN(t) && t > now);
+  const end = future.length > 0 ? Math.max(...future) : now + 6 * 3_600_000;
+  return Math.floor(Math.max(end, now + 300_000) / 1000);
 }
 
 const hasEvent = (row: Row, name: string) => row.events.split(",").includes(name);

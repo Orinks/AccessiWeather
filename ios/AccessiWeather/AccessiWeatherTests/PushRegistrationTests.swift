@@ -54,4 +54,23 @@ final class PushRegistrationTests: XCTestCase {
         )
         XCTAssertEqual((body["locations"] as? [Any])?.count, PushRegistration.maxLocations)
     }
+
+    func testPushSettingsKeepEventsEnabledWhenAlertsAreOff() throws {
+        let suite = "PushRegistrationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = SettingsStore(defaults: defaults)
+        settings.alertNotificationsEnabled = false
+        settings.notifyDiscussionUpdates = true
+        settings.notifyUnknown = true
+
+        XCTAssertTrue(settings.anyNotificationsEnabled)
+        XCTAssertEqual(settings.pushSeverities, [])
+        XCTAssertFalse(settings.pushNotifyUnknown)
+
+        settings.alertNotificationsEnabled = true
+        XCTAssertEqual(settings.pushSeverities, ["extreme", "severe", "moderate"])
+        XCTAssertTrue(settings.pushNotifyUnknown)
+    }
 }

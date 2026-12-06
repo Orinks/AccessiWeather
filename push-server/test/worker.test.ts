@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { alertKey, buildPayload, contentHash, decide, isActive, parseAlerts, wants, zonesFromPoint, type NwsAlert } from "../src/alerts";
 import { base64url, isDeadToken, pemToDer, signProviderToken } from "../src/apns";
+import { alertExpiration, resolveBaseline } from "../src/index";
 import { planNotifications, type LocationRow } from "../src/plan";
 import { validateRegistration } from "../src/register";
 
@@ -143,5 +144,22 @@ describe("apns", () => {
     expect(isDeadToken({ status: 410, reason: "Unregistered" })).toBe(true);
     expect(isDeadToken({ status: 400, reason: "BadDeviceToken" })).toBe(true);
     expect(isDeadToken({ status: 429, reason: "TooManyRequests" })).toBe(false);
+  });
+});
+
+describe("baseline and expiration", () => {
+  it("keeps baselined state when current location moves within the same NWS zones", () => {
+    expect(resolveBaseline({ zones: "NJZ019,NJC005", baselined: 1 }, "NJC005,NJZ019", true)).toBe(1);
+    expect(resolveBaseline({ zones: "NJZ019,NJC005", baselined: 1 }, "PAZ071,PAC101", true)).toBe(2);
+    expect(resolveBaseline(undefined, "NJZ019,NJC005", true)).toBe(2);
+    expect(resolveBaseline(undefined, "NJZ019,NJC005", false)).toBe(0);
+  });
+
+  it("picks the latest future ends or expires timestamp for APNs expiration", () => {
+    const now = Date.parse("2026-12-06T12:00:00Z");
+    const a = alert({ ends: "2026-12-06T11:00:00Z", expires: "2026-12-06T18:00:00Z" });
+    expect(alertExpiration(a, now)).toBe(Math.floor(Date.parse("2026-12-06T18:00:00Z") / 1000));
+    const b = alert({ ends: "2026-12-06T11:00:00Z", expires: "2026-12-06T11:30:00Z" });
+    expect(alertExpiration(b, now)).toBe(Math.floor((now + 6 * 3_600_000) / 1000));
   });
 });

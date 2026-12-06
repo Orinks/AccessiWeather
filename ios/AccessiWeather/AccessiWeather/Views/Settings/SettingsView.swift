@@ -120,6 +120,9 @@ struct SettingsView: View {
                 Toggle("Alerts with unknown severity", isOn: $settings.notifyUnknown)
             }
             .disabled(!settings.alertNotificationsEnabled)
+            .onChange(of: alertPushSettingsKey) { _, _ in
+                Task { await model.syncPush() }
+            }
             Stepper(value: $settings.updateIntervalMinutes, in: 5...120, step: 5) {
                 LabeledContent("Check for updates every", value: "\(settings.updateIntervalMinutes) minutes")
             }
@@ -152,18 +155,33 @@ struct SettingsView: View {
         }
     }
 
+    private var alertPushSettingsKey: [Bool] {
+        [
+            settings.alertsForAllLocations,
+            settings.notifyExtreme,
+            settings.notifySevere,
+            settings.notifyModerate,
+            settings.notifyMinor,
+            settings.notifyUnknown,
+        ]
+    }
+
     /// A toggle binding that asks for notification permission when switched on.
     private func notificationToggle(_ binding: Binding<Bool>) -> Binding<Bool> {
         Binding(
             get: { binding.wrappedValue },
             set: { enabled in
                 binding.wrappedValue = enabled
-                guard enabled else { return }
+                guard enabled else {
+                    Task { await model.syncPush() }
+                    return
+                }
                 Task {
                     if !(await model.requestNotificationPermission()) {
                         binding.wrappedValue = false
                         notificationPermissionDenied = true
                     }
+                    await model.syncPush()
                 }
             }
         )
@@ -285,6 +303,8 @@ struct SettingsView: View {
                 KeychainStore.write(newValue, for: key)
                 if key == .openRouter {
                     model.refreshKeyStatus()
+                } else if key == .pirateWeather {
+                    Task { await model.syncPush() }
                 }
             }
     }

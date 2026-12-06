@@ -73,6 +73,8 @@ final class AppModel: ObservableObject {
         locationStore.add(location)
         if locationStore.locations.count == 1 || settings.selectedLocationID == nil {
             select(location)
+        } else {
+            Task { await syncPush() }
         }
     }
 
@@ -82,8 +84,12 @@ final class AppModel: ObservableObject {
         if let selected = settings.selectedLocationID, removedIDs.contains(selected) {
             settings.selectedLocationID = locationStore.locations.first?.id
             report = nil
-            if selectedLocation != nil { Task { await refresh() } }
+            if selectedLocation != nil {
+                Task { await refresh() }
+                return
+            }
         }
+        Task { await syncPush() }
     }
 
     func refreshKeyStatus() {

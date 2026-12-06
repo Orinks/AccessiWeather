@@ -22,6 +22,7 @@ struct AccessiWeatherApp: App {
             case .active:
                 model.startAutoRefresh()
                 model.updateCurrentLocation()
+                Task { await model.syncPush() }
             case .background: model.didEnterBackground()
             default: break
             }

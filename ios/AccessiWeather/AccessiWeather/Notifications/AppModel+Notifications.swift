@@ -122,9 +122,9 @@ extension AppModel {
         let authorized = await notificationsAuthorized()
         let locations = settings.alertsForAllLocations ? locationStore.locations : (selectedLocation.map { [$0] } ?? [])
         await push.sync(
-            enabled: authorized && settings.alertNotificationsEnabled,
-            severities: ["extreme", "severe", "moderate", "minor"].filter { settings.wantsNotification(forSeverity: $0) },
-            notifyUnknown: settings.wantsNotification(forSeverity: "unknown"),
+            enabled: authorized && settings.anyNotificationsEnabled,
+            severities: settings.pushSeverities,
+            notifyUnknown: settings.pushNotifyUnknown,
             events: settings.eventNotificationSettings,
             pirateWeatherKey: KeychainStore.read(.pirateWeather),
             locations: locations
