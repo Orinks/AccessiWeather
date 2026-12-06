@@ -171,4 +171,11 @@ final class SettingsStore: ObservableObject {
     var pushNotifyUnknown: Bool {
         alertNotificationsEnabled && wantsNotification(forSeverity: "unknown")
     }
+
+    func pushLocations(all: [SavedLocation], selected: SavedLocation?) -> [SavedLocation] {
+        if alertNotificationsEnabled && alertsForAllLocations {
+            return all
+        }
+        return selected.map { [$0] } ?? []
+    }
 }

@@ -120,7 +120,7 @@ extension AppModel {
         push.onTokenChange = { [weak self] in Task { await self?.syncPush() } }
         push.requestToken()
         let authorized = await notificationsAuthorized()
-        let locations = settings.alertsForAllLocations ? locationStore.locations : (selectedLocation.map { [$0] } ?? [])
+        let locations = settings.pushLocations(all: locationStore.locations, selected: selectedLocation)
         await push.sync(
             enabled: authorized && settings.anyNotificationsEnabled,
             severities: settings.pushSeverities,

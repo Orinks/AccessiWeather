@@ -62,15 +62,21 @@ final class PushRegistrationTests: XCTestCase {
 
         let settings = SettingsStore(defaults: defaults)
         settings.alertNotificationsEnabled = false
+        settings.alertsForAllLocations = true
         settings.notifyDiscussionUpdates = true
         settings.notifyUnknown = true
+
+        let home = SavedLocation(name: "Home", latitude: 40, longitude: -74)
+        let work = SavedLocation(name: "Work", latitude: 41, longitude: -75)
 
         XCTAssertTrue(settings.anyNotificationsEnabled)
         XCTAssertEqual(settings.pushSeverities, [])
         XCTAssertFalse(settings.pushNotifyUnknown)
+        XCTAssertEqual(settings.pushLocations(all: [home, work], selected: home).map(\.id), [home.id])
 
         settings.alertNotificationsEnabled = true
         XCTAssertEqual(settings.pushSeverities, ["extreme", "severe", "moderate"])
         XCTAssertTrue(settings.pushNotifyUnknown)
+        XCTAssertEqual(settings.pushLocations(all: [home, work], selected: home).map(\.id), [home.id, work.id])
     }
 }
