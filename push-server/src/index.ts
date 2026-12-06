@@ -1,4 +1,4 @@
-import { buildPayload, chunk, contentHash, isActive, sha256Hex, type NwsAlert } from "./alerts";
+import { buildPayload, chunk, contentHash, isActive, sha256Hex, wants, type NwsAlert } from "./alerts";
 import { isDeadToken, isProviderTokenError, sendPush, signProviderToken, type ApnsEnv } from "./apns";
 import { decryptText, encryptText } from "./crypto";
 import { discussionChange, hwoChange, minutelyChange, spsChange, spsEvent, type EventPush, type ProductState } from "./events";
@@ -154,6 +154,17 @@ export function resolveBaseline(
 ): number {
   if (prior && prior.baselined === 1 && sameZones(prior.zones, nextZones)) return 1;
   return isCurrent ? ARRIVAL_BASELINE : 0;
+}
+
+export function spsCoveredByAlert(
+  row: Pick<LocationRow, "zones" | "severities" | "notify_unknown">,
+  byZone: Map<string, NwsAlert[]>,
+): boolean {
+  return row.zones.split(",").some((z) =>
+    (byZone.get(z) ?? []).some(
+      (a) => a.event.toLowerCase() === "special weather statement" && wants(row.severities, row.notify_unknown === 1, a.severity),
+    ),
+  );
 }
 
 export function alertExpiration(alert: NwsAlert, now: number): number {
@@ -352,7 +363,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
       const notified = new Set<string>();
       for (const row of recipients.get(key) ?? []) {
         if (notified.has(row.token)) continue;
-        const covered = type === "SPS" && row.zones.split(",").some((z) => (byZone.get(z) ?? []).some((a) => a.event.toLowerCase() === "special weather statement"));
+        const covered = type === "SPS" && spsCoveredByAlert(row, byZone);
         if (covered) continue;
         notified.add(row.token);
         queueEvent(row, event);

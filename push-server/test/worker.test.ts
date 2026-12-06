@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { alertKey, buildPayload, contentHash, decide, isActive, parseAlerts, wants, zonesFromPoint, type NwsAlert } from "../src/alerts";
 import { base64url, isDeadToken, pemToDer, signProviderToken } from "../src/apns";
-import { alertExpiration, resolveBaseline } from "../src/index";
+import { alertExpiration, resolveBaseline, spsCoveredByAlert } from "../src/index";
 import { planNotifications, type LocationRow } from "../src/plan";
 import { validateRegistration } from "../src/register";
 
@@ -161,5 +161,13 @@ describe("baseline and expiration", () => {
     expect(alertExpiration(a, now)).toBe(Math.floor(Date.parse("2026-12-06T18:00:00Z") / 1000));
     const b = alert({ ends: "2026-12-06T11:00:00Z", expires: "2026-12-06T11:30:00Z" });
     expect(alertExpiration(b, now)).toBe(Math.floor((now + 6 * 3_600_000) / 1000));
+  });
+
+  it("only treats an SPS as covered by an alert when the device wants that alert's severity", () => {
+    const sps = alert({ event: "Special Weather Statement", severity: "Moderate", geocode: { UGC: ["NYZ072"] } });
+    const byZone = new Map([["NYZ072", [sps]]]);
+    expect(spsCoveredByAlert(location({ severities: "" }), byZone)).toBe(false);
+    expect(spsCoveredByAlert(location({ severities: "extreme,severe" }), byZone)).toBe(false);
+    expect(spsCoveredByAlert(location({ severities: "extreme,severe,moderate" }), byZone)).toBe(true);
   });
 });
