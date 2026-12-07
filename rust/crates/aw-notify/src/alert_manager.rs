@@ -635,18 +635,10 @@ impl AlertManager {
                             to_send.push(((*alert).clone(), REASON_NEW_ALERT));
                         }
                         let state = &mut self.alert_states[i];
-                        if let Some(location) = location {
-                            state.observed_locations.insert(location.to_string());
-                        }
                         if sent_time > state.alert_sent_time {
                             state.alert_sent_time = sent_time;
                         }
                         continue;
-                    }
-                    if let Some(location) = location {
-                        self.alert_states[i]
-                            .observed_locations
-                            .insert(location.to_string());
                     }
                     let never_notified = self.alert_states[i].last_notified.is_none();
                     if self.is_alert_fresh(sent_time, now) && never_notified {
@@ -777,6 +769,55 @@ mod tests {
         assert_eq!(reloaded.alert_states.len(), 1);
         assert_eq!(reloaded.alert_states[0].alert_id, "urn:a");
         assert_eq!(reloaded.alert_states[0].notification_count, 1);
+    }
+
+    #[test]
+    fn legacy_alert_history_stays_unattributed_until_a_location_is_notified() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-01-20T19:00:00Z");
+        let mut original = alert(
+            "https://api.weather.gov/alerts/urn:a",
+            "Severe",
+            "Flood Warning",
+            now,
+        );
+        original.sent = Some(now.fixed_offset());
+        let mut legacy = manager(dir.path(), now);
+        let original = WeatherAlerts {
+            alerts: vec![original],
+        };
+        assert_eq!(legacy.process_alerts(&original, now).len(), 1);
+
+        let selected = Location::new("Selected", 39.0, -75.0);
+        let previously_notified = Location::new("Previously notified", 40.0, -75.0);
+        let later = now + Duration::minutes(10);
+        let mut reissue = original;
+        reissue.alerts[0].source = Some("NWS".into());
+        reissue.alerts[0].id = Some("urn:b".into());
+        reissue.alerts[0].references = vec!["urn:a".into()];
+        reissue.alerts[0].sent = Some(later.fixed_offset());
+        let mut migrated = manager(dir.path(), later);
+        assert!(migrated
+            .process_alerts_at(&reissue, Some(&selected), later)
+            .is_empty());
+        assert_eq!(migrated.alert_states[0].alert_id, "urn:a");
+        assert!(migrated.alert_states[0].observed_locations.is_empty());
+
+        let later = later + Duration::minutes(10);
+        let mut restarted = manager(dir.path(), later);
+        assert!(restarted
+            .process_alerts_at(&reissue, Some(&previously_notified), later)
+            .is_empty());
+        assert_eq!(restarted.alert_states[0].notification_count, 1);
+        assert!(restarted.alert_states[0].observed_locations.is_empty());
+
+        reissue.alerts[0]
+            .description
+            .push_str(" Road closures expected.");
+        let sent = restarted.process_alerts_at(&reissue, Some(&selected), later);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, REASON_CONTENT_CHANGED);
+        assert_eq!(restarted.alert_states[0].observed_locations.len(), 1);
     }
 
     #[test]
