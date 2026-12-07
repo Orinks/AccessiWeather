@@ -434,11 +434,11 @@ impl AlertManager {
 
     /// Token bucket first, then the global cooldown. A token is spent even
     /// when the cooldown then blocks the alert, as in Python.
-    fn can_notify_now(&mut self, now: DateTime<Utc>) -> Result<(), &'static str> {
+    fn can_notify_now(&mut self, now: DateTime<Utc>, escalated: bool) -> Result<(), &'static str> {
         if !self.check_rate_limit(now) {
             return Err("rate_limit_exceeded");
         }
-        if !self.can_send_global_notification(now) {
+        if !escalated && !self.can_send_global_notification(now) {
             return Err("global_cooldown_active");
         }
         Ok(())
@@ -558,7 +558,7 @@ impl AlertManager {
             }
             match existing {
                 None => {
-                    if let Err(reason) = self.can_notify_now(now) {
+                    if let Err(reason) = self.can_notify_now(now, false) {
                         tracing::info!("[alertmgr] Skipping new alert {alert_id:?}: {reason}");
                         continue;
                     }
@@ -573,12 +573,12 @@ impl AlertManager {
                     to_send.push(((*alert).clone(), REASON_NEW_ALERT));
                 }
                 Some(i) if self.alert_states[i].has_changed(&content_hash) => {
-                    if let Err(reason) = self.can_notify_now(now) {
+                    let escalated = self.alert_states[i].is_escalated(priority);
+                    if let Err(reason) = self.can_notify_now(now, escalated) {
                         tracing::info!("[alertmgr] Skipping changed alert {alert_id:?}: {reason}");
                         continue;
                     }
                     let state = &mut self.alert_states[i];
-                    let escalated = state.is_escalated(priority);
                     state.add_hash(content_hash, priority, now_ts);
                     if sent_time.is_some() && sent_time != state.alert_sent_time {
                         state.alert_sent_time = sent_time;
@@ -599,7 +599,7 @@ impl AlertManager {
                     }
                     let never_notified = self.alert_states[i].last_notified.is_none();
                     if self.is_alert_fresh(sent_time, now) && never_notified {
-                        if let Err(reason) = self.can_notify_now(now) {
+                        if let Err(reason) = self.can_notify_now(now, false) {
                             tracing::info!(
                                 "[alertmgr] Skipping fresh alert {alert_id:?}: {reason}"
                             );
@@ -769,6 +769,35 @@ mod tests {
             s.add_hash(format!("x{i}"), 1, 3.0);
         }
         assert_eq!(s.hash_history.len(), ALERT_HISTORY_MAX_LENGTH);
+    }
+
+    #[test]
+    fn escalation_during_global_cooldown_is_sent_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-09-25T12:00:00Z");
+        let later = now + Duration::minutes(1);
+        let mut original = alert("a", "Moderate", "Flood Warning", now);
+        original.source = Some("NWS".into());
+        original.sent = Some(now.fixed_offset());
+        let mut updated = original.clone();
+        updated.id = Some("b".into());
+        updated.references = vec!["a".into()];
+        updated.severity = "Severe".into();
+        updated.sent = Some(later.fixed_offset());
+        updated.expires = Some((later + Duration::minutes(1)).fixed_offset());
+        let mut manager = manager(dir.path(), now);
+        let initial = WeatherAlerts {
+            alerts: vec![original],
+        };
+        let changed = WeatherAlerts {
+            alerts: vec![updated],
+        };
+        assert_eq!(manager.process_alerts(&initial, now).len(), 1);
+        assert!(!manager.can_send_global_notification(later));
+        let sent = manager.process_alerts(&changed, later);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, REASON_ESCALATION);
+        assert!(manager.process_alerts(&changed, later).is_empty());
     }
 
     #[test]
