@@ -854,9 +854,9 @@ impl WeatherAlert {
 
     pub fn is_nws(&self) -> bool {
         self.source.as_deref().is_some_and(|sources| {
-            sources
-                .split(',')
-                .any(|s| s.trim().eq_ignore_ascii_case("nws"))
+            sources.split(',').map(str::trim).any(|source| {
+                source.eq_ignore_ascii_case("NWS") || source.eq_ignore_ascii_case("NWS Marine")
+            })
         })
     }
 
@@ -1174,6 +1174,23 @@ mod tests {
         );
         a.id = Some("urn:1".into());
         assert_eq!(a.unique_id(), "urn:1");
+    }
+
+    #[test]
+    fn marine_reissue_keeps_original_notification_key() {
+        let mut alert = WeatherAlert::new("Special Marine Warning", "Strong winds");
+        alert.source = Some("NWS Marine".into());
+        alert.id = Some("urn:original".into());
+        let original_key = alert.notification_key();
+
+        alert.source = Some("Other, nws marine".into());
+        alert.id = Some("urn:update".into());
+        alert.references = vec!["https://api.weather.gov/alerts/urn:original".into()];
+        assert_eq!(alert.notification_key(), original_key);
+        assert_eq!(alert.unique_id(), "urn:update");
+
+        alert.source = Some("Other Marine".into());
+        assert_eq!(alert.notification_key(), "urn:update");
     }
 
     #[test]
