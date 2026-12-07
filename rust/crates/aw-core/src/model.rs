@@ -21,6 +21,18 @@ pub use crate::location::Location;
 /// report local offsets, which the presentation layer relies on).
 pub type Timestamp = DateTime<FixedOffset>;
 
+pub fn normalize_nws_alert_id(id: &str) -> &str {
+    let id = id.trim();
+    [
+        "https://api.weather.gov/alerts/",
+        "http://api.weather.gov/alerts/",
+    ]
+    .into_iter()
+    .find_map(|prefix| id.strip_prefix(prefix))
+    .and_then(|path| path.split(['?', '#']).next())
+    .unwrap_or(id)
+}
+
 /// A Python `datetime` that may be naive. The NWS and Open-Meteo parsers
 /// stamp `generated_at` with a naive `datetime.now()` (local wall time),
 /// Pirate Weather with an aware UTC now. The presenter shows a naive value
@@ -761,6 +773,8 @@ pub struct WeatherAlert {
     pub areas: Vec<String>,
     #[serde(default)]
     pub references: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reference_sent_times: BTreeMap<String, Timestamp>,
     #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]
@@ -796,6 +810,7 @@ impl WeatherAlert {
             effective: None,
             areas: Vec::new(),
             references: Vec::new(),
+            reference_sent_times: BTreeMap::new(),
             id: None,
             source: None,
             message_type: None,
@@ -835,6 +850,39 @@ impl WeatherAlert {
             .map(|p| p.to_lowercase().replace(' ', "_"))
             .collect::<Vec<_>>()
             .join("-")
+    }
+
+    pub fn is_nws(&self) -> bool {
+        self.source.as_deref().is_some_and(|sources| {
+            sources
+                .split(',')
+                .any(|s| s.trim().eq_ignore_ascii_case("nws"))
+        })
+    }
+
+    pub fn is_nws_cancellation(&self) -> bool {
+        self.is_nws()
+            && self
+                .message_type
+                .as_deref()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("Cancel"))
+    }
+
+    pub fn notification_key(&self) -> String {
+        if !self.is_nws() {
+            return self.unique_id();
+        }
+        self.references
+            .iter()
+            .filter(|id| !id.trim().is_empty())
+            .min_by_key(|id| {
+                let sent = self.reference_sent_times.get(*id);
+                (sent.is_none(), sent)
+            })
+            .map_or_else(
+                || normalize_nws_alert_id(&self.unique_id()).to_string(),
+                |id| normalize_nws_alert_id(id).to_string(),
+            )
     }
 
     /// `get_content_hash`: md5 of the key content fields.

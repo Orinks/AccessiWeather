@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use aw_core::model::{severity_priority, WeatherAlert, WeatherAlerts};
+use aw_core::model::{normalize_nws_alert_id, severity_priority, WeatherAlert, WeatherAlerts};
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, Duration, DurationRound, FixedOffset, Utc};
 use serde_json::{json, Map, Value};
@@ -470,6 +470,35 @@ impl AlertManager {
         Ok(())
     }
 
+    fn alert_state_index(&mut self, alert: &WeatherAlert, key: &str) -> Option<usize> {
+        if !alert.is_nws() {
+            return self.alert_states.iter().position(|s| s.alert_id == key);
+        }
+        let message_id = alert.unique_id();
+        let matches = |state: &AlertState| {
+            let id = normalize_nws_alert_id(&state.alert_id);
+            id == key
+                || id == normalize_nws_alert_id(&message_id)
+                || alert
+                    .references
+                    .iter()
+                    .any(|reference| normalize_nws_alert_id(reference) == id)
+        };
+        let latest = self
+            .alert_states
+            .iter()
+            .filter(|s| matches(s))
+            .max_by_key(|s| (s.alert_sent_time, s.last_notified, s.alert_id == key))?;
+        if latest.alert_id == key && self.alert_states.iter().filter(|s| matches(s)).count() == 1 {
+            return self.alert_states.iter().position(|s| s.alert_id == key);
+        }
+        let mut latest = latest.clone();
+        latest.alert_id = key.to_string();
+        self.alert_states.retain(|s| !matches(s));
+        self.alert_states.push(latest);
+        Some(self.alert_states.len() - 1)
+    }
+
     /// `process_alerts`: the active alerts to notify about, with the reason
     /// (`new_alert`, `content_changed`, `escalation` or `fresh_alert`).
     pub fn process_alerts(
@@ -483,11 +512,35 @@ impl AlertManager {
         }
         let now_fixed = now.fixed_offset();
         let now_ts = epoch_seconds(now);
-        let active = alerts.active(now);
+        let active: Vec<_> = alerts
+            .active(now)
+            .into_iter()
+            .filter(|alert| !alert.is_nws_cancellation())
+            .collect();
+        let mut latest_nws = std::collections::HashMap::new();
+        for (i, alert) in active
+            .iter()
+            .enumerate()
+            .filter(|(_, alert)| alert.is_nws())
+        {
+            let sent = alert.sent.or(alert.effective);
+            let latest = latest_nws
+                .entry(alert.notification_key())
+                .or_insert((i, sent));
+            if sent > latest.1 {
+                *latest = (i, sent);
+            }
+        }
         let mut to_send: Vec<(WeatherAlert, &'static str)> = Vec::new();
 
-        for alert in &active {
-            let alert_id = alert.unique_id();
+        for (i, alert) in active.iter().enumerate() {
+            let alert_id = alert.notification_key();
+            if latest_nws
+                .get(&alert_id)
+                .is_some_and(|(latest, _)| *latest != i)
+            {
+                continue;
+            }
             let content_hash = alert.content_hash();
             let priority = i64::from(alert.severity_priority());
             let sent_time = alert.sent.or(alert.effective);
@@ -497,10 +550,12 @@ impl AlertManager {
                 continue;
             }
 
-            let existing = self
-                .alert_states
-                .iter()
-                .position(|s| s.alert_id == alert_id);
+            let existing = self.alert_state_index(alert, &alert_id);
+            if alert.is_nws() && existing.is_some_and(|i| {
+                matches!((sent_time, self.alert_states[i].alert_sent_time), (Some(sent), Some(last)) if sent < last)
+            }) {
+                continue;
+            }
             match existing {
                 None => {
                     if let Err(reason) = self.can_notify_now(now) {
@@ -536,6 +591,12 @@ impl AlertManager {
                     to_send.push(((*alert).clone(), reason));
                 }
                 Some(i) => {
+                    if alert.is_nws() && !alert.references.is_empty() {
+                        if sent_time > self.alert_states[i].alert_sent_time {
+                            self.alert_states[i].alert_sent_time = sent_time;
+                        }
+                        continue;
+                    }
                     let never_notified = self.alert_states[i].last_notified.is_none();
                     if self.is_alert_fresh(sent_time, now) && never_notified {
                         if let Err(reason) = self.can_notify_now(now) {
@@ -551,7 +612,7 @@ impl AlertManager {
         }
 
         for (alert, _) in &to_send {
-            let id = alert.unique_id();
+            let id = alert.notification_key();
             if let Some(state) = self.alert_states.iter_mut().find(|s| s.alert_id == id) {
                 state.last_notified = Some(now_fixed);
                 state.notification_count += 1;
@@ -620,6 +681,48 @@ mod tests {
 
     fn manager(dir: &std::path::Path, now: DateTime<Utc>) -> AlertManager {
         AlertManager::new(RuntimeState::open(dir), AlertSettings::default(), now)
+    }
+
+    #[test]
+    fn migrates_legacy_message_ids_to_the_reference_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-01-20T19:00:00Z");
+        let later = now + Duration::minutes(10);
+        let mut original = alert(
+            "https://api.weather.gov/alerts/urn:a",
+            "Severe",
+            "Flood Warning",
+            now,
+        );
+        original.sent = Some(now.fixed_offset());
+        let mut old = manager(dir.path(), now);
+        assert_eq!(
+            old.process_alerts(
+                &WeatherAlerts {
+                    alerts: vec![original.clone()]
+                },
+                now
+            )
+            .len(),
+            1
+        );
+        let mut update = original;
+        update.id = Some("urn:b".into());
+        update.source = Some("NWS".into());
+        update.references = vec!["urn:a".into()];
+        update.sent = Some(later.fixed_offset());
+        let mut reloaded = manager(dir.path(), later);
+        assert!(reloaded
+            .process_alerts(
+                &WeatherAlerts {
+                    alerts: vec![update]
+                },
+                later
+            )
+            .is_empty());
+        assert_eq!(reloaded.alert_states.len(), 1);
+        assert_eq!(reloaded.alert_states[0].alert_id, "urn:a");
+        assert_eq!(reloaded.alert_states[0].notification_count, 1);
     }
 
     #[test]

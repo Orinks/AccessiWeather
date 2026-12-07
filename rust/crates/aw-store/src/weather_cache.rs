@@ -464,6 +464,7 @@ fn serialize_alert(a: &WeatherAlert) -> Value {
     ];
     // Only when populated, keeping legacy entries' shape.
     for (key, list) in [
+        ("references", &a.references),
         ("affected_zones", &a.affected_zones),
         ("same_codes", &a.same_codes),
         ("same_event_codes", &a.same_event_codes),
@@ -471,6 +472,15 @@ fn serialize_alert(a: &WeatherAlert) -> Value {
         if !list.is_empty() {
             pairs.push((key, json!(list)));
         }
+    }
+    if !a.reference_sent_times.is_empty() {
+        pairs.push(("reference_sent_times", json!(a.reference_sent_times)));
+    }
+    if let Some(sent) = a.sent {
+        pairs.push(("sent", ts(&Some(sent))));
+    }
+    if a.is_nws_cancellation() {
+        pairs.push(("message_type", json!(a.message_type)));
     }
     obj(pairs)
 }
@@ -728,6 +738,14 @@ fn deserialize_alert(d: &Fields) -> WeatherAlert {
         areas: d.strings("areas"),
         id: d.string("id"),
         source: d.string("source"),
+        references: d.strings("references"),
+        reference_sent_times: d
+            .0
+            .get("reference_sent_times")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
+        sent: d.time("sent"),
+        message_type: d.string("message_type"),
         affected_zones: d.strings("affected_zones"),
         same_codes: d.strings("same_codes"),
         same_event_codes: d.strings("same_event_codes"),

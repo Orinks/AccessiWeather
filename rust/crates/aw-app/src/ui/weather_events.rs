@@ -753,6 +753,113 @@ mod tests {
     }
 
     #[test]
+    fn nws_reissues_share_notification_state_across_poll_and_refresh() {
+        use aw_core::alert_lifecycle::diff_alerts;
+        use aw_core::model::WeatherAlerts;
+
+        let location = Location::new("Home", 39.0, -75.0);
+        let start: DateTime<Utc> = "2026-10-20T14:00:00Z".parse().unwrap();
+        let later = start + chrono::Duration::minutes(10);
+        let settings = AppSettings::default();
+        for (changed, poll_first) in [(true, true), (true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut notifications =
+                Notifications::new(RuntimeState::open(dir.path()), &settings, None, start);
+            let mut original = WeatherAlert::new("Flood Watch", "Initial description");
+            original.id = Some("https://api.weather.gov/alerts/urn:a".into());
+            original.source = Some("NWS".into());
+            original.severity = "Moderate".into();
+            original.event = Some("Flood Watch".into());
+            original.sent = Some(start.fixed_offset());
+            original.expires = Some((later + chrono::Duration::hours(1)).fixed_offset());
+            let initial = WeatherAlerts {
+                alerts: vec![original.clone()],
+            };
+            let mut data = WeatherData::new(location.clone());
+            let display = |n: &mut Notifications,
+                           rec: &mut Recorded,
+                           data: &WeatherData,
+                           now: DateTime<Utc>| {
+                n.displayed(
+                    rec,
+                    data,
+                    &settings,
+                    Some(&location),
+                    CachedProducts::default(),
+                    false,
+                    now.fixed_offset(),
+                );
+            };
+            let poll = |n: &mut Notifications,
+                        rec: &mut Recorded,
+                        data: &WeatherData,
+                        now: DateTime<Utc>| {
+                n.event_poll(rec, data, &settings, Some(&location), now);
+            };
+            data.alerts = Some(initial.clone());
+            let mut rec = Recorded::default();
+            display(&mut notifications, &mut rec, &data, start);
+            assert_eq!(rec.toasts.len(), 1);
+            rec.toasts.clear();
+
+            let mut update = original;
+            update.id = Some("urn:b".into());
+            update.message_type = Some("Update".into());
+            update.sent = Some(later.fixed_offset());
+            update.references = vec!["urn:a".into()];
+            update
+                .reference_sent_times
+                .insert("urn:a".into(), start.fixed_offset());
+            update.expires = update
+                .expires
+                .map(|time| time + chrono::Duration::minutes(15));
+            if changed {
+                update.description = "Changed description".into();
+            }
+            data.alerts = Some(WeatherAlerts {
+                alerts: vec![update],
+            });
+            let diff = diff_alerts(Some(&initial), data.alerts.as_ref(), None, later);
+            assert!(diff.new_alerts.is_empty());
+            assert_eq!(diff.updated_alerts.len(), usize::from(changed));
+            assert!(diff.extended_alerts.is_empty());
+            data.alert_lifecycle_diff = Some(diff);
+            if poll_first {
+                poll(&mut notifications, &mut rec, &data, later);
+                display(&mut notifications, &mut rec, &data, later);
+            } else {
+                display(&mut notifications, &mut rec, &data, later);
+                poll(&mut notifications, &mut rec, &data, later);
+            }
+            assert_eq!(rec.toasts.len(), usize::from(changed));
+            if changed {
+                assert_eq!(rec.toasts[0]["title"], "UPDATED MODERATE: Flood Watch");
+                assert_eq!(
+                    rec.toasts[0]["activation_arguments"],
+                    "accessiweather-toast:kind=alert_details&alert_id=urn%3Ab"
+                );
+            }
+            let previous = data.alerts.clone();
+            let cancellation = &mut data.alerts.as_mut().unwrap().alerts[0];
+            cancellation.id = Some("urn:cancel".into());
+            cancellation.message_type = Some("Cancel".into());
+            cancellation.description = "Cancelled".into();
+            let cancelled = ["urn:b".into()].into_iter().collect();
+            let cancel_time = later + chrono::Duration::minutes(10);
+            data.alert_lifecycle_diff = Some(diff_alerts(
+                previous.as_ref(),
+                data.alerts.as_ref(),
+                Some(&cancelled),
+                cancel_time,
+            ));
+            rec.toasts.clear();
+            poll(&mut notifications, &mut rec, &data, cancel_time);
+            assert_eq!(rec.toasts.len(), 1);
+            assert_eq!(rec.toasts[0]["title"], "CANCELLED: Flood Watch");
+        }
+    }
+
+    #[test]
     fn discussion_poll_notifies_before_full_refresh_without_duplicates() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = AppSettings {

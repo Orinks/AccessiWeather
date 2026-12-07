@@ -373,7 +373,9 @@
       "Kings",
       "Queens"
      ],
-     "references": [],
+     "references": [
+      "r1"
+     ],
      "id": "urn:nws:1",
      "source": "nws, pirateweather",
      "message_type": null,
