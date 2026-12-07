@@ -216,7 +216,9 @@ impl Notifications {
                 "[notify-ui] full refresh scheduling alert processing for {} active alert(s)",
                 alerts.active(now_utc).len()
             );
-            let dispatch = self.alerts.process_and_notify(alerts, now_utc);
+            let dispatch =
+                self.alerts
+                    .process_and_notify_at(alerts, Some(&weather_data.location), now_utc);
             self.deliver_alerts(sinks, dispatch);
         }
         // SPS statements already shown as alerts are not repeated.
@@ -1034,6 +1036,57 @@ mod tests {
         n.other_locations_poll(&mut rec, &[lyon], now);
         assert_eq!(rec.toasts.len(), 1);
         assert_eq!(rec.toasts[0]["title"], "Air quality alert: Lyon");
+    }
+
+    #[test]
+    fn unchanged_reissue_notifies_newly_affected_saved_location_once() {
+        use aw_core::model::WeatherAlerts;
+
+        let dir = tempfile::tempdir().unwrap();
+        let now: DateTime<Utc> = "2026-10-20T14:00:00Z".parse().unwrap();
+        let settings = AppSettings {
+            alert_notifications_all_locations: true,
+            ..Default::default()
+        };
+        let mut notifications =
+            Notifications::new(RuntimeState::open(dir.path()), &settings, None, now);
+        let mut original = WeatherAlert::new("Flood Watch", "Flooding possible");
+        original.id = Some("urn:a".into());
+        original.source = Some("NWS".into());
+        original.event = Some("Flood Watch".into());
+        original.severity = "Moderate".into();
+        original.sent = Some(now.fixed_offset());
+        let home = Location::new("Home", 39.0, -75.0);
+        let mut data = WeatherData::new(home.clone());
+        data.alerts = Some(WeatherAlerts {
+            alerts: vec![original.clone()],
+        });
+        let mut rec = Recorded::default();
+        notifications.event_poll(&mut rec, &data, &settings, Some(&home), now);
+        assert_eq!(rec.toasts.len(), 1);
+
+        let later = now + chrono::Duration::minutes(10);
+        let mut notifications =
+            Notifications::new(RuntimeState::open(dir.path()), &settings, None, later);
+        let mut reissue = original;
+        reissue.id = Some("urn:b".into());
+        reissue.references = vec!["urn:a".into()];
+        reissue.sent = Some(later.fixed_offset());
+        data.alerts = Some(WeatherAlerts {
+            alerts: vec![reissue],
+        });
+        rec.toasts.clear();
+        notifications.event_poll(&mut rec, &data, &settings, Some(&home), later);
+        assert!(rec.toasts.is_empty());
+        data.location = Location::new("Work", 40.0, -75.0);
+        notifications.other_locations_poll(&mut rec, std::slice::from_ref(&data), later);
+        notifications.other_locations_poll(
+            &mut rec,
+            &[data],
+            later + chrono::Duration::minutes(10),
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.toasts[0]["title"], "Work: MODERATE ALERT: Flood Watch");
     }
 
     #[test]

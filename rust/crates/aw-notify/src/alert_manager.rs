@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use aw_core::model::{normalize_nws_alert_id, severity_priority, WeatherAlert, WeatherAlerts};
+use aw_core::model::{
+    normalize_nws_alert_id, severity_priority, Location, WeatherAlert, WeatherAlerts,
+};
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, Duration, DurationRound, FixedOffset, Utc};
 use serde_json::{json, Map, Value};
@@ -119,6 +121,7 @@ pub struct AlertState {
     pub last_notified: Option<DateTime<FixedOffset>>,
     pub notification_count: i64,
     pub alert_sent_time: Option<DateTime<FixedOffset>>,
+    observed_locations: BTreeSet<String>,
     /// `(content_hash, severity_priority, epoch_seconds)`.
     pub hash_history: VecDeque<(String, i64, f64)>,
 }
@@ -138,6 +141,7 @@ impl AlertState {
             last_notified: None,
             notification_count: 0,
             alert_sent_time,
+            observed_locations: BTreeSet::new(),
             hash_history: VecDeque::new(),
         };
         state.add_hash(content_hash, severity_priority, now_ts);
@@ -170,7 +174,7 @@ impl AlertState {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut state = json!({
             "alert_id": self.alert_id,
             "first_seen": py::isoformat(&self.first_seen),
             "last_notified": self.last_notified.as_ref().map(py::isoformat),
@@ -179,7 +183,11 @@ impl AlertState {
             "hash_history": self.hash_history.iter()
                 .map(|(h, p, t)| json!([h, p, t]))
                 .collect::<Vec<_>>(),
-        })
+        });
+        if !self.observed_locations.is_empty() {
+            state["observed_locations"] = json!(self.observed_locations);
+        }
+        state
     }
 
     /// `AlertState.from_dict`; `None` where Python would raise.
@@ -196,6 +204,10 @@ impl AlertState {
         };
         let last_notified = opt_time("last_notified")?;
         let alert_sent_time = opt_time("alert_sent_time")?;
+        let observed_locations = data
+            .get("observed_locations")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
         let notification_count = data
             .get("notification_count")
             .map_or(Some(0), Value::as_i64)?;
@@ -216,6 +228,7 @@ impl AlertState {
                 last_notified,
                 notification_count,
                 alert_sent_time,
+                observed_locations,
                 hash_history,
             });
         }
@@ -234,6 +247,7 @@ impl AlertState {
         );
         state.last_notified = last_notified;
         state.notification_count = notification_count;
+        state.observed_locations = observed_locations;
         Some(state)
     }
 }
@@ -494,6 +508,12 @@ impl AlertManager {
         }
         let mut latest = latest.clone();
         latest.alert_id = key.to_string();
+        latest.observed_locations.extend(
+            self.alert_states
+                .iter()
+                .filter(|s| matches(s))
+                .flat_map(|s| s.observed_locations.iter().cloned()),
+        );
         self.alert_states.retain(|s| !matches(s));
         self.alert_states.push(latest);
         Some(self.alert_states.len() - 1)
@@ -506,12 +526,22 @@ impl AlertManager {
         alerts: &WeatherAlerts,
         now: DateTime<Utc>,
     ) -> Vec<(WeatherAlert, &'static str)> {
+        self.process_alerts_at(alerts, None, now)
+    }
+
+    pub(crate) fn process_alerts_at(
+        &mut self,
+        alerts: &WeatherAlerts,
+        location: Option<&Location>,
+        now: DateTime<Utc>,
+    ) -> Vec<(WeatherAlert, &'static str)> {
         self.ensure_state_loaded(now);
         if !alerts.has_alerts() {
             return Vec::new();
         }
         let now_fixed = now.fixed_offset();
         let now_ts = epoch_seconds(now);
+        let location = location.map(|l| format!("{:.4},{:.4}", l.latitude, l.longitude));
         let active: Vec<_> = alerts
             .active(now)
             .into_iter()
@@ -544,6 +574,7 @@ impl AlertManager {
             let content_hash = alert.content_hash();
             let priority = i64::from(alert.severity_priority());
             let sent_time = alert.sent.or(alert.effective);
+            let location = location.as_deref().filter(|_| alert.is_nws());
 
             if let Err(reason) = self.passes_static_filters(alert, now) {
                 tracing::info!("[alertmgr] Skipping alert {alert_id:?}: {reason}");
@@ -592,10 +623,30 @@ impl AlertManager {
                 }
                 Some(i) => {
                     if alert.is_nws() && !alert.references.is_empty() {
-                        if sent_time > self.alert_states[i].alert_sent_time {
-                            self.alert_states[i].alert_sent_time = sent_time;
+                        let state = &self.alert_states[i];
+                        if location.is_some_and(|loc| {
+                            !state.observed_locations.is_empty()
+                                && !state.observed_locations.contains(loc)
+                        }) {
+                            if let Err(reason) = self.can_notify_now(now, false) {
+                                tracing::info!("[alertmgr] Skipping alert {alert_id:?} for newly affected location: {reason}");
+                                continue;
+                            }
+                            to_send.push(((*alert).clone(), REASON_NEW_ALERT));
+                        }
+                        let state = &mut self.alert_states[i];
+                        if let Some(location) = location {
+                            state.observed_locations.insert(location.to_string());
+                        }
+                        if sent_time > state.alert_sent_time {
+                            state.alert_sent_time = sent_time;
                         }
                         continue;
+                    }
+                    if let Some(location) = location {
+                        self.alert_states[i]
+                            .observed_locations
+                            .insert(location.to_string());
                     }
                     let never_notified = self.alert_states[i].last_notified.is_none();
                     if self.is_alert_fresh(sent_time, now) && never_notified {
@@ -614,6 +665,9 @@ impl AlertManager {
         for (alert, _) in &to_send {
             let id = alert.notification_key();
             if let Some(state) = self.alert_states.iter_mut().find(|s| s.alert_id == id) {
+                if let Some(location) = location.as_deref().filter(|_| alert.is_nws()) {
+                    state.observed_locations.insert(location.to_string());
+                }
                 state.last_notified = Some(now_fixed);
                 state.notification_count += 1;
             }

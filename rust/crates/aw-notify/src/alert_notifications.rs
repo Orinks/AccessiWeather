@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use aw_core::model::{AlertLifecycleDiff, WeatherAlert, WeatherAlerts, WeatherData};
+use aw_core::model::{AlertLifecycleDiff, Location, WeatherAlert, WeatherAlerts, WeatherData};
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, FixedOffset, Utc};
 
@@ -243,7 +243,16 @@ impl AlertNotificationSystem {
         alerts: &WeatherAlerts,
         now: DateTime<Utc>,
     ) -> AlertDispatch {
-        let mut batch = self.manager.process_alerts(alerts, now);
+        self.process_and_notify_at(alerts, None, now)
+    }
+
+    pub fn process_and_notify_at(
+        &mut self,
+        alerts: &WeatherAlerts,
+        location: Option<&Location>,
+        now: DateTime<Utc>,
+    ) -> AlertDispatch {
+        let mut batch = self.manager.process_alerts_at(alerts, location, now);
         if batch.is_empty() {
             return AlertDispatch::default();
         }
@@ -315,7 +324,9 @@ impl AlertNotificationSystem {
     /// alert processing, then lifecycle toasts.
     pub fn on_event_poll(&mut self, data: &WeatherData, now: DateTime<Utc>) -> AlertDispatch {
         let mut dispatch = match &data.alerts {
-            Some(alerts) if alerts.has_alerts() => self.process_and_notify(alerts, now),
+            Some(alerts) if alerts.has_alerts() => {
+                self.process_and_notify_at(alerts, Some(&data.location), now)
+            }
             _ => AlertDispatch::default(),
         };
         if let Some(diff) = &data.alert_lifecycle_diff {
