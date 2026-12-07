@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use aw_core::model::{AlertLifecycleDiff, WeatherAlert, WeatherAlerts, WeatherData};
+use aw_core::model::{AlertLifecycleDiff, Location, WeatherAlert, WeatherAlerts, WeatherData};
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, FixedOffset, Utc};
 
@@ -243,7 +243,16 @@ impl AlertNotificationSystem {
         alerts: &WeatherAlerts,
         now: DateTime<Utc>,
     ) -> AlertDispatch {
-        let mut batch = self.manager.process_alerts(alerts, now);
+        self.process_and_notify_at(alerts, None, now)
+    }
+
+    pub fn process_and_notify_at(
+        &mut self,
+        alerts: &WeatherAlerts,
+        location: Option<&Location>,
+        now: DateTime<Utc>,
+    ) -> AlertDispatch {
+        let mut batch = self.manager.process_alerts_at(alerts, location, now);
         if batch.is_empty() {
             return AlertDispatch::default();
         }
@@ -271,25 +280,16 @@ impl AlertNotificationSystem {
         }
     }
 
-    /// `notify_lifecycle_changes`: updated and escalated alerts (with sound),
-    /// extended alerts (silent, plain alert title) and cancellations
-    /// (silent, no click action). New alerts are left to
-    /// [`Self::process_and_notify`]. These bypass the alert manager's
-    /// filters; only the master switch applies.
+    /// Notify about extensions and cancellations. The alert manager owns
+    /// new, updated and escalated alerts so poll and refresh share deduplication.
     pub fn notify_lifecycle_changes(&self, diff: &AlertLifecycleDiff) -> Vec<Toast> {
         if !has_changes(diff) || !self.manager.settings.notifications_enabled {
             return Vec::new();
         }
         let mut toasts = Vec::new();
-        for (changes, reason, play_sound) in [
-            (&diff.updated_alerts, REASON_CONTENT_CHANGED, true),
-            (&diff.escalated_alerts, REASON_ESCALATION, true),
-            (&diff.extended_alerts, REASON_EXTENDED, false),
-        ] {
-            for change in changes {
-                if let Some(alert) = &change.alert {
-                    toasts.push(self.alert_toast(alert, reason, play_sound));
-                }
+        for change in &diff.extended_alerts {
+            if let Some(alert) = &change.alert {
+                toasts.push(self.alert_toast(alert, REASON_EXTENDED, false));
             }
         }
         for change in &diff.cancelled_alerts {
@@ -324,7 +324,9 @@ impl AlertNotificationSystem {
     /// alert processing, then lifecycle toasts.
     pub fn on_event_poll(&mut self, data: &WeatherData, now: DateTime<Utc>) -> AlertDispatch {
         let mut dispatch = match &data.alerts {
-            Some(alerts) if alerts.has_alerts() => self.process_and_notify(alerts, now),
+            Some(alerts) if alerts.has_alerts() => {
+                self.process_and_notify_at(alerts, Some(&data.location), now)
+            }
             _ => AlertDispatch::default(),
         };
         if let Some(diff) = &data.alert_lifecycle_diff {
@@ -469,18 +471,14 @@ mod tests {
             ..Default::default()
         };
         let toasts = sys.notify_lifecycle_changes(&diff);
-        assert_eq!(toasts[0].title, "UPDATED MODERATE: Flood Watch");
+        assert_eq!(toasts.len(), 2);
+        assert_eq!(toasts[0].title, "MINOR ALERT: Frost Advisory");
+        assert!(!toasts[0].play_sound);
+        assert_eq!(toasts[1].title, "CANCELLED: Winter Storm Warning");
         assert_eq!(
-            toasts[0].sound_candidates.as_ref().unwrap()[0],
-            "alert_updated"
-        );
-        assert_eq!(toasts[1].title, "MINOR ALERT: Frost Advisory");
-        assert!(!toasts[1].play_sound);
-        assert_eq!(toasts[2].title, "CANCELLED: Winter Storm Warning");
-        assert_eq!(
-            toasts[2].message,
+            toasts[1].message,
             "The alert 'Winter Storm Warning' has been cancelled or expired."
         );
-        assert_eq!(toasts[2].activation, None);
+        assert_eq!(toasts[1].activation, None);
     }
 }

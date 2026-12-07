@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- Desktop notifications identify changed NWS alerts, including marine alerts, as updates and stay quiet on unchanged reissues for locations already notified.
 - Desktop forecast discussion notifications no longer wait for a full weather refresh.
 - Switching locations on desktop no longer repeats forecast discussion notifications from cached forecasts.
 - On iOS, weather alert notifications now sync right away when you change settings or locations and keep alerting while moving within the same zone.
