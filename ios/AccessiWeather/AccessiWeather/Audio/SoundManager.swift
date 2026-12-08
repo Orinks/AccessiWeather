@@ -113,19 +113,29 @@ final class SoundManager: ObservableObject {
     /// Mirrors the selected pack's notification clips into `Library/Sounds`:
     /// - Canonical `aw-*.caf` files for both remote APNs pushes and local notifications
     /// - Per-hazard `<pack>-<clip>.caf` files for local alert notifications
-    /// Skips clips over the 30 second iOS limit and removes canonical files when sounds are off or muted.
+    /// Marks the directory and copied files with `FileProtectionType.none` so iOS can read them
+    /// while the device is locked, and skips clips over the 30 second iOS limit.
     func installNotificationSounds() {
         let fm = FileManager.default
-        try? fm.createDirectory(at: soundsDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(
+            at: soundsDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.none]
+        )
+        try? fm.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: soundsDirectory.path)
 
         for event in SoundEvent.notificationEvents {
             let destination = soundsDirectory.appendingPathComponent(event.canonicalNotificationFilename)
-            try? fm.removeItem(at: destination)
-            guard settings.soundEnabled,
-                  !settings.mutedSoundEvents.contains(event.rawValue),
-                  let source = selectedPack?.url(for: event),
+            guard settings.soundEnabled, !settings.mutedSoundEvents.contains(event.rawValue) else {
+                try? fm.removeItem(at: destination)
+                continue
+            }
+            guard let source = selectedPack?.url(for: event),
                   isValidNotificationClip(source) else { continue }
-            try? fm.copyItem(at: source, to: destination)
+            try? fm.removeItem(at: destination)
+            if (try? fm.copyItem(at: source, to: destination)) != nil {
+                try? fm.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: destination.path)
+            }
         }
 
         guard settings.soundEnabled, let pack = selectedPack else { return }
@@ -134,15 +144,22 @@ final class SoundManager: ObservableObject {
             let source = pack.directory.appendingPathComponent(file)
             guard fm.fileExists(atPath: source.path) else { continue }
             let destination = soundsDirectory.appendingPathComponent(Self.installedName(pack: pack, source: source))
-            if fm.fileExists(atPath: destination.path) { continue }
+            if fm.fileExists(atPath: destination.path) {
+                try? fm.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: destination.path)
+                continue
+            }
             guard isValidNotificationClip(source) else { continue }
-            try? fm.copyItem(at: source, to: destination)
+            if (try? fm.copyItem(at: source, to: destination)) != nil {
+                try? fm.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: destination.path)
+            }
         }
     }
 
     private func isValidNotificationClip(_ url: URL) -> Bool {
-        guard let probe = try? AVAudioPlayer(contentsOf: url) else { return false }
-        return probe.duration > 0 && probe.duration <= Self.maxNotificationSoundSeconds
+        guard let file = try? AVAudioFile(forReading: url),
+              file.processingFormat.sampleRate > 0 else { return false }
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        return duration > 0 && duration <= Self.maxNotificationSoundSeconds
     }
 
     private static func installedName(pack: SoundPack, source: URL) -> String {

@@ -133,4 +133,13 @@ final class SoundPackTests: XCTestCase {
             "aw-notify.caf"
         )
     }
+
+    func testCanonicalNotificationSoundsAreBundledInMainBundleRoot() {
+        for event in SoundEvent.notificationEvents {
+            let stem = (event.canonicalNotificationFilename as NSString).deletingPathExtension
+            let ext = (event.canonicalNotificationFilename as NSString).pathExtension
+            let url = Bundle.main.url(forResource: stem, withExtension: ext)
+            XCTAssertNotNil(url, "Missing bundle-root fallback for \(event.canonicalNotificationFilename)")
+        }
+    }
 }

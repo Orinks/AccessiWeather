@@ -93,6 +93,7 @@ final class AppModel: ObservableObject {
     }
 
     func handleForegroundActive() {
+        sounds.installNotificationSounds()
         if !hasPlayedStartupSound {
             hasPlayedStartupSound = true
             sounds.play(.startup)
