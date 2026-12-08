@@ -20,6 +20,7 @@ struct AccessiWeatherApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                model.handleForegroundActive()
                 model.startAutoRefresh()
                 model.updateCurrentLocation()
                 Task { await model.syncPush() }

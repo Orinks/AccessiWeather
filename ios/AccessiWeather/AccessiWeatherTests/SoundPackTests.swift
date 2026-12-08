@@ -1,0 +1,136 @@
+import XCTest
+@testable import AccessiWeather
+
+@MainActor
+final class SoundPackTests: XCTestCase {
+    private var tempSoundsDir: URL!
+
+    override func setUp() {
+        super.setUp()
+        tempSoundsDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SoundPackTests-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    override func tearDown() {
+        if let tempSoundsDir {
+            try? FileManager.default.removeItem(at: tempSoundsDir)
+        }
+        super.tearDown()
+    }
+
+    private func makeSettings(suite: String = UUID().uuidString) -> SettingsStore {
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return SettingsStore(defaults: defaults)
+    }
+
+    func testBundledPacksIncludeDefaultClassicAndNature() {
+        let packs = SoundPack.bundledPacks()
+        let ids = packs.map(\.id)
+        XCTAssertEqual(ids.first, "default")
+        XCTAssertTrue(ids.contains("classic-default"))
+        XCTAssertTrue(ids.contains("nature-sounds"))
+    }
+
+    func testEveryDesktopSoundEventResolvesInAllBundledPacks() {
+        let packs = SoundPack.bundledPacks()
+        XCTAssertEqual(packs.count, 3)
+        for pack in packs {
+            for event in SoundEvent.allCases {
+                let url = pack.url(for: event)
+                XCTAssertNotNil(url, "Missing clip for \(event.rawValue) in pack \(pack.id)")
+            }
+        }
+    }
+
+    func testPerHazardAlertResolutionMatchesDesktopPackKeys() {
+        let packs = SoundPack.bundledPacks()
+        let nature = packs.first { $0.id == "nature-sounds" }
+        let classic = packs.first { $0.id == "classic-default" }
+
+        XCTAssertEqual(
+            nature?.url(forAlertEvent: "Tornado Warning", severity: "Extreme")?.lastPathComponent,
+            "wind_tornado.caf"
+        )
+        XCTAssertEqual(
+            nature?.url(forAlertEvent: "Severe Thunderstorm Warning", severity: "Severe")?.lastPathComponent,
+            "thunder_heavy.caf"
+        )
+        XCTAssertEqual(
+            classic?.url(forAlertEvent: "Blizzard Warning", severity: "Severe")?.lastPathComponent,
+            "blizzard_warning.caf"
+        )
+        XCTAssertEqual(
+            nature?.url(forAlertEvent: "Unmapped Custom Hazard", severity: "Minor")?.lastPathComponent,
+            "breeze_gentle.caf"
+        )
+    }
+
+    func testInstallNotificationSoundsMirrorsCanonicalFilesAndTracksChanges() throws {
+        let settings = makeSettings()
+        let manager = SoundManager(settings: settings, soundsDirectory: tempSoundsDir)
+
+        // Default pack installs canonical notification clips for alerts and events.
+        XCTAssertEqual(manager.notificationSoundName(for: .severe), "aw-severe.caf")
+        XCTAssertEqual(manager.notificationSoundName(for: .discussionUpdate), "aw-discussion.caf")
+        XCTAssertEqual(manager.notificationSoundName(for: .alertUpdated), "aw-alert-updated.caf")
+        XCTAssertEqual(manager.notificationSoundName(for: .severeRisk), "aw-severe-risk.caf")
+        XCTAssertEqual(manager.notificationSoundName(for: .alert), "aw-alert.caf")
+        XCTAssertEqual(manager.notificationSoundName(for: .notify), "aw-notify.caf")
+
+        let defaultDiscussionData = try Data(
+            contentsOf: tempSoundsDir.appendingPathComponent("aw-discussion.caf")
+        )
+
+        // Switching to nature-sounds replaces canonical files with the nature clips.
+        settings.soundPackID = "nature-sounds"
+        manager.installNotificationSounds()
+        let natureDiscussionData = try Data(
+            contentsOf: tempSoundsDir.appendingPathComponent("aw-discussion.caf")
+        )
+        XCTAssertNotEqual(defaultDiscussionData, natureDiscussionData)
+        XCTAssertEqual(
+            manager.notificationSoundName(forAlertEvent: "Tornado Warning", severity: "Extreme"),
+            "nature-sounds-wind_tornado.caf"
+        )
+
+        // Muting an event removes its canonical notification clip.
+        settings.setMuted(true, for: .discussionUpdate)
+        manager.installNotificationSounds()
+        XCTAssertNil(manager.notificationSoundName(for: .discussionUpdate))
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: tempSoundsDir.appendingPathComponent("aw-discussion.caf").path
+            )
+        )
+
+        // Disabling sounds removes all canonical notification clips.
+        settings.soundEnabled = false
+        manager.installNotificationSounds()
+        XCTAssertNil(manager.notificationSoundName(for: .severe))
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: tempSoundsDir.appendingPathComponent("aw-severe.caf").path
+            )
+        )
+    }
+
+    func testNotificationEventKindMappingMatchesPushServer() {
+        XCTAssertEqual(
+            SoundEvent.forNotificationEventKind("discussion_update").canonicalNotificationFilename,
+            "aw-discussion.caf"
+        )
+        XCTAssertEqual(
+            SoundEvent.forNotificationEventKind("hwo_update").canonicalNotificationFilename,
+            "aw-severe-risk.caf"
+        )
+        XCTAssertEqual(
+            SoundEvent.forNotificationEventKind("sps_issued").canonicalNotificationFilename,
+            "aw-alert.caf"
+        )
+        XCTAssertEqual(
+            SoundEvent.forNotificationEventKind("minutely_precipitation_start").canonicalNotificationFilename,
+            "aw-notify.caf"
+        )
+    }
+}

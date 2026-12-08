@@ -189,7 +189,13 @@ struct SettingsView: View {
 
     private var soundsSection: some View {
         Section {
-            Toggle("Play sounds", isOn: $settings.soundEnabled)
+            Toggle("Play sounds", isOn: Binding(
+                get: { settings.soundEnabled },
+                set: { enabled in
+                    settings.soundEnabled = enabled
+                    model.sounds.installNotificationSounds()
+                }
+            ))
             Button {
                 isShowingSoundEvents = true
             } label: {
@@ -219,6 +225,7 @@ struct SettingsView: View {
         return HStack {
             Button {
                 settings.soundPackID = pack.id
+                model.sounds.installNotificationSounds()
             } label: {
                 HStack {
                     VStack(alignment: .leading) {

@@ -38,6 +38,7 @@ extension AppModel {
     }
 
     func didEnterBackground() {
+        sounds.play(.exit)
         autoRefreshTask?.cancel()
         autoRefreshTask = nil
         if settings.anyNotificationsEnabled {
@@ -218,8 +219,15 @@ extension AppModel {
             NotificationRouter.alertIDKey: alert.id,
             NotificationRouter.locationIDKey: notice.locationID.uuidString,
         ]
-        if let name = sounds.notificationSoundName(forSeverity: alert.severity) {
-            content.sound = UNNotificationSound(named: UNNotificationSoundName(name))
+        let soundName: String? = switch notice.reason {
+        case .updated:
+            sounds.notificationSoundName(for: .alertUpdated)
+                ?? sounds.notificationSoundName(forAlertEvent: alert.event, severity: alert.severity)
+        case .new, .escalated:
+            sounds.notificationSoundName(forAlertEvent: alert.event, severity: alert.severity)
+        }
+        if let soundName {
+            content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
         } else {
             content.sound = .default
         }
@@ -233,7 +241,12 @@ extension AppModel {
         content.subtitle = location.name
         content.body = event.body
         content.threadIdentifier = location.id.uuidString
-        content.sound = .default
+        let soundEvent = SoundEvent.forNotificationEventKind(event.kind)
+        if let soundName = sounds.notificationSoundName(for: soundEvent) {
+            content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
+        } else {
+            content.sound = .default
+        }
         let request = UNNotificationRequest(identifier: "\(event.kind)-\(location.id.uuidString)", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }

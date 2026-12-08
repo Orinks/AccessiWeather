@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { alertKey, buildPayload, contentHash, decide, isActive, parseAlerts, wants, zonesFromPoint, type NwsAlert } from "../src/alerts";
+import { alertKey, alertSoundName, buildPayload, contentHash, decide, isActive, parseAlerts, wants, zonesFromPoint, type NwsAlert } from "../src/alerts";
 import { base64url, isDeadToken, pemToDer, signProviderToken } from "../src/apns";
-import { alertExpiration, resolveBaseline, spsCoveredByAlert } from "../src/index";
+import { alertExpiration, eventPayload, eventSoundName, resolveBaseline, spsCoveredByAlert } from "../src/index";
 import { planNotifications, type LocationRow } from "../src/plan";
 import { validateRegistration } from "../src/register";
 
@@ -169,5 +169,35 @@ describe("baseline and expiration", () => {
     expect(spsCoveredByAlert(location({ severities: "" }), byZone)).toBe(false);
     expect(spsCoveredByAlert(location({ severities: "extreme,severe" }), byZone)).toBe(false);
     expect(spsCoveredByAlert(location({ severities: "extreme,severe,moderate" }), byZone)).toBe(true);
+  });
+});
+
+describe("sound pack push payloads", () => {
+  it("maps alert kinds and severities to canonical iOS sound pack filenames", () => {
+    expect(alertSoundName("new", "Extreme")).toBe("aw-extreme.caf");
+    expect(alertSoundName("new", "Severe")).toBe("aw-severe.caf");
+    expect(alertSoundName("escalated", "Moderate")).toBe("aw-moderate.caf");
+    expect(alertSoundName("new", "Minor")).toBe("aw-minor.caf");
+    expect(alertSoundName("new", "Unknown")).toBe("aw-unknown.caf");
+    expect(alertSoundName("updated", "Severe")).toBe("aw-alert-updated.caf");
+
+    const payload = buildPayload("new", alert({ severity: "Severe" }), { id: "L1", name: "Home" }) as { aps: { sound: string } };
+    expect(payload.aps.sound).toBe("aw-severe.caf");
+    const updatedPayload = buildPayload("updated", alert({ severity: "Severe" }), { id: "L1", name: "Home" }) as { aps: { sound: string } };
+    expect(updatedPayload.aps.sound).toBe("aw-alert-updated.caf");
+  });
+
+  it("maps event push kinds to canonical iOS sound pack filenames", () => {
+    expect(eventSoundName("discussion_update")).toBe("aw-discussion.caf");
+    expect(eventSoundName("hwo_update")).toBe("aw-severe-risk.caf");
+    expect(eventSoundName("sps_issued")).toBe("aw-alert.caf");
+    expect(eventSoundName("minutely_precipitation_start")).toBe("aw-notify.caf");
+    expect(eventSoundName("minutely_precipitation_stop")).toBe("aw-notify.caf");
+
+    const afd = eventPayload(
+      { kind: "discussion_update", title: "Forecast Discussion Updated", body: () => "Updated" },
+      { id: "L1", name: "Home" },
+    ) as { aps: { sound: string } };
+    expect(afd.aps.sound).toBe("aw-discussion.caf");
   });
 });

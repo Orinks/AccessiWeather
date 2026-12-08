@@ -179,9 +179,22 @@ export function alertExpiration(alert: NwsAlert, now: number): number {
 const hasEvent = (row: Row, name: string) => row.events.split(",").includes(name);
 const wantsRain = (row: Row) => hasEvent(row, "precip_start") || hasEvent(row, "precip_stop");
 
+export function eventSoundName(kind: string): string {
+  switch (kind) {
+    case "discussion_update": return "aw-discussion.caf";
+    case "hwo_update": return "aw-severe-risk.caf";
+    case "sps_issued": return "aw-alert.caf";
+    default: return "aw-notify.caf";
+  }
+}
+
 export function eventPayload(event: EventPush, location: { id: string; name: string }): Record<string, unknown> {
   return {
-    aps: { alert: { title: event.title, subtitle: location.name, body: event.body(location.name) }, sound: "default", "thread-id": location.id },
+    aps: {
+      alert: { title: event.title, subtitle: location.name, body: event.body(location.name) },
+      sound: eventSoundName(event.kind),
+      "thread-id": location.id,
+    },
     locationID: location.id,
   };
 }

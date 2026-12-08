@@ -28,6 +28,7 @@ final class AppModel: ObservableObject {
     private var autoTuneStopTask: Task<Void, Never>?
     private var radioGenerationCancellable: AnyCancellable?
     private var radioAutoTuneSettingCancellable: AnyCancellable?
+    private var hasPlayedStartupSound = false
 
     init(
         settings: SettingsStore? = nil,
@@ -89,6 +90,13 @@ final class AppModel: ObservableObject {
             }
         }
         Task { await syncPush() }
+    }
+
+    func handleForegroundActive() {
+        if !hasPlayedStartupSound {
+            hasPlayedStartupSound = true
+            sounds.play(.startup)
+        }
     }
 
     func refreshKeyStatus() {
@@ -178,7 +186,11 @@ final class AppModel: ObservableObject {
             if hadReport, let strongest = fresh.alerts.first(where: { newAlertIDs.contains($0.id) }) {
                 // The notification already plays this alert's cue.
                 if !notifiedAlertIDs.contains(strongest.id) {
-                    sounds.play(SoundEvent.forSeverity(strongest.severity))
+                    sounds.playAlert(event: strongest.event, severity: strongest.severity)
+                }
+            } else if hadReport, let updated = changes.updated.first {
+                if !notifiedAlertIDs.contains(updated.id) {
+                    sounds.play(.alertUpdated)
                 }
             } else {
                 sounds.play(.dataUpdated)

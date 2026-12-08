@@ -63,6 +63,7 @@
 		B0A8C3DCB1C1EF52348E6A63 /* AviationAdvisories.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1761CC4B0C3F2847B577FA02 /* AviationAdvisories.swift */; };
 		B0F97CA4333EB0418686F81C /* LocationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE652BCF2C70FFAD2FA7AFFF /* LocationsView.swift */; };
 		B8F54D1D17A353E7FB3014A0 /* PushRegistrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3E7D172D399CD123AF0B24A /* PushRegistrationTests.swift */; };
+		B9655AD71AA927599755E1A6 /* SoundPackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE95C55D6EBA13C1263F19AF /* SoundPackTests.swift */; };
 		C35943C081EF6955833D7C58 /* AviationWeatherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D6E19F5CE7034B8512AB26 /* AviationWeatherView.swift */; };
 		C5A3016174F0EC127FB374BA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B903DF096C04E8E4D82417D2 /* Assets.xcassets */; };
 		D4212F100FD014AB9EAC4C17 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9151A3F728621A99AEC44597 /* EmptyStateView.swift */; };
@@ -141,6 +142,7 @@
 		A67E4B3B1FFE0829C3645B0F /* RadioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadioView.swift; sourceTree = "<group>"; };
 		ADB03B4912525D27332C4100 /* DataFusion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataFusion.swift; sourceTree = "<group>"; };
 		AE1AFFB80923871CD62B2C94 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		AE95C55D6EBA13C1263F19AF /* SoundPackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundPackTests.swift; sourceTree = "<group>"; };
 		AEC40E5B1F2D5D61C205DE5A /* SoundPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundPack.swift; sourceTree = "<group>"; };
 		B1F9EAC8ADA1EAE65A48C283 /* AccessiWeatherTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AccessiWeatherTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B7E3A8125B7D4F2071FBFD74 /* PushRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRegistration.swift; sourceTree = "<group>"; };
@@ -361,6 +363,7 @@
 				D51AB2E0134A861CE573B4F8 /* LiveFusionTests.swift */,
 				C9D046FF5238253314F7DAF1 /* MarineForecastTests.swift */,
 				D3E7D172D399CD123AF0B24A /* PushRegistrationTests.swift */,
+				AE95C55D6EBA13C1263F19AF /* SoundPackTests.swift */,
 				E2CB86DAE205445A9FAE76DE /* WeatherAssistantTests.swift */,
 			);
 			path = AccessiWeatherTests;
@@ -617,6 +620,7 @@
 				93EBE9A63C41202F673B7900 /* LiveFusionTests.swift in Sources */,
 				270F57AE3F960053181D4B9D /* MarineForecastTests.swift in Sources */,
 				B8F54D1D17A353E7FB3014A0 /* PushRegistrationTests.swift in Sources */,
+				B9655AD71AA927599755E1A6 /* SoundPackTests.swift in Sources */,
 				9F42509F099C5C2F0BE83DB4 /* WeatherAssistantTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
