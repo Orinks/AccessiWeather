@@ -222,7 +222,6 @@ extension AppModel {
         let soundName: String? = switch notice.reason {
         case .updated:
             sounds.notificationSoundName(for: .alertUpdated)
-                ?? sounds.notificationSoundName(forAlertEvent: alert.event, severity: alert.severity)
         case .new, .escalated:
             sounds.notificationSoundName(forAlertEvent: alert.event, severity: alert.severity)
         }
