@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import AccessiWeather
 
@@ -94,25 +95,41 @@ final class SoundPackTests: XCTestCase {
             "nature-sounds-wind_tornado.caf"
         )
 
-        // Muting an event removes its canonical notification clip.
+        // Muting an event replaces its canonical clip with a silent override so remote pushes
+        // do not fall through to the bundled fallback clip.
         settings.setMuted(true, for: .discussionUpdate)
         manager.installNotificationSounds()
         XCTAssertNil(manager.notificationSoundName(for: .discussionUpdate))
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: tempSoundsDir.appendingPathComponent("aw-discussion.caf").path
-            )
-        )
+        let mutedDiscussionURL = tempSoundsDir.appendingPathComponent("aw-discussion.caf")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mutedDiscussionURL.path))
+        XCTAssertTrue(try isSilentAudioFile(at: mutedDiscussionURL))
 
-        // Disabling sounds removes all canonical notification clips.
+        // Disabling sounds replaces all canonical clips with silent overrides.
         settings.soundEnabled = false
         manager.installNotificationSounds()
         XCTAssertNil(manager.notificationSoundName(for: .severe))
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: tempSoundsDir.appendingPathComponent("aw-severe.caf").path
-            )
-        )
+        let mutedSevereURL = tempSoundsDir.appendingPathComponent("aw-severe.caf")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mutedSevereURL.path))
+        XCTAssertTrue(try isSilentAudioFile(at: mutedSevereURL))
+    }
+
+    private func isSilentAudioFile(at url: URL) throws -> Bool {
+        let file = try AVAudioFile(forReading: url)
+        let frameCount = AVAudioFrameCount(file.length)
+        guard frameCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frameCount) else {
+            return false
+        }
+        try file.read(into: buffer)
+        guard let samples = buffer.floatChannelData else { return false }
+        let channels = Int(buffer.format.channelCount)
+        let count = Int(buffer.frameLength)
+        for ch in 0..<channels {
+            for i in 0..<count where samples[ch][i] != 0 {
+                return false
+            }
+        }
+        return true
     }
 
     func testNotificationEventKindMappingMatchesPushServer() {

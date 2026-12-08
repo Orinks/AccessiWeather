@@ -127,7 +127,9 @@ final class SoundManager: ObservableObject {
         for event in SoundEvent.notificationEvents {
             let destination = soundsDirectory.appendingPathComponent(event.canonicalNotificationFilename)
             guard settings.soundEnabled, !settings.mutedSoundEvents.contains(event.rawValue) else {
-                try? fm.removeItem(at: destination)
+                // Write a silent override into Library/Sounds so remote pushes referencing this
+                // canonical filename stay muted instead of falling through to the main-bundle clip.
+                writeSilentNotificationClip(to: destination)
                 continue
             }
             guard let source = selectedPack?.url(for: event),
@@ -152,6 +154,36 @@ final class SoundManager: ObservableObject {
             if (try? fm.copyItem(at: source, to: destination)) != nil {
                 try? fm.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: destination.path)
             }
+        }
+    }
+
+    private func writeSilentNotificationClip(to destination: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: destination)
+        let sampleRate: Double = 44_100
+        let frameCount: AVAudioFrameCount = 4_410 // 0.1s of silence
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: true
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
+        buffer.frameLength = frameCount
+        if let channelData = buffer.int16ChannelData {
+            memset(channelData[0], 0, Int(frameCount) * MemoryLayout<Int16>.size)
+        }
+        do {
+            let file = try AVAudioFile(
+                forWriting: destination,
+                settings: format.settings,
+                commonFormat: .pcmFormatInt16,
+                interleaved: true
+            )
+            try file.write(from: buffer)
+            try? fm.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: destination.path)
+        } catch {
+            try? fm.removeItem(at: destination)
         }
     }
 
