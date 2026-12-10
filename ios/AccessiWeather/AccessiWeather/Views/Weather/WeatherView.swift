@@ -127,13 +127,13 @@ struct WeatherView: View {
                 Label("Weather History", systemImage: "clock.arrow.circlepath")
             }
             .accessibilityHint("Compares current conditions with the last 7 days")
-            if let officeID = report.forecastOfficeID {
+            if report.forecastOfficeID != nil || report.location.isInUnitedStates {
                 NavigationLink {
-                    ForecasterNotesView(officeID: officeID)
+                    ForecasterNotesView(officeID: report.forecastOfficeID, location: report.location)
                 } label: {
                     Label("Forecaster Notes", systemImage: "text.book.closed")
                 }
-                .accessibilityHint("Opens the National Weather Service Area Forecast Discussion")
+                .accessibilityHint("Opens National Weather Service forecaster discussions and risk outlooks")
             }
             if model.hasOpenRouterKey {
                 NavigationLink {
