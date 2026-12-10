@@ -364,7 +364,10 @@ pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
         if voice.is_none() {
             *voice = system_voice(prism);
         }
-        match voice.as_ref().map(|backend| speak(backend, SHARED_SPEECH, text, false)) {
+        match voice
+            .as_ref()
+            .map(|backend| speak(backend, SHARED_SPEECH, text, false))
+        {
             Some(Ok(())) => true,
             Some(Err(e)) => {
                 tracing::warn!("System voice failed to speak: {e}");
