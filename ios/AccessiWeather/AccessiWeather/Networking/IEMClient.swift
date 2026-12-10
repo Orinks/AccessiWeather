@@ -429,14 +429,17 @@ struct IEMClient {
         for (index, rawItem) in visible.enumerated() {
             guard let item = itemData(rawItem) else { continue }
             lines.append("Product \(index + 1):")
-            appendFields(&lines, item: item, fields: [
-                ("Number", "mdnum"),
-                ("Category", "category"),
-                ("Threshold", "threshold"),
-                ("Valid", "valid"),
-                ("Issued", "product_issue"),
-                ("Concerning", "concerning"),
-                ("Watch probability", "watch_prob"),
+            appendFirstAvailableFields(&lines, item: item, fields: [
+                ("Number", ["product_num", "mdnum"]),
+                ("Product ID", ["product_id"]),
+                ("Category", ["category"]),
+                ("Threshold", ["threshold"]),
+                ("Product issued", ["utc_product_issue", "product_issue"]),
+                ("Valid", ["utc_issue", "valid", "issue"]),
+                ("Expires", ["utc_expire", "expire", "product_expire", "expires"]),
+                ("Concerning", ["concerning"]),
+                ("Watch probability", ["watch_confidence", "watch_prob"]),
+                ("Link", ["spcurl", "product_href"]),
             ])
             lines.append("")
         }
@@ -554,6 +557,21 @@ struct IEMClient {
         for (label, key) in fields {
             if let value = stringValue(item[key]) {
                 lines.append("\(label): \(value)")
+            }
+        }
+    }
+
+    private static func appendFirstAvailableFields(
+        _ lines: inout [String],
+        item: [String: Any],
+        fields: [(String, [String])]
+    ) {
+        for (label, keys) in fields {
+            for key in keys {
+                if let value = stringValue(item[key]) {
+                    lines.append("\(label): \(value)")
+                    break
+                }
             }
         }
     }

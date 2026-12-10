@@ -233,4 +233,53 @@ final class IEMClientTests: XCTestCase {
             )
         )
     }
+
+    func testParseLiveIEMSPCOutlookAndMCDFieldNames() throws {
+        let outlookJSON = """
+        {
+          "generated_at": "2026-12-03T14:00:00Z",
+          "outlooks": [
+            {
+              "day": 1,
+              "category": "CATEGORICAL",
+              "threshold": "SLGT",
+              "utc_product_issue": "2026-12-03T05:48:00Z",
+              "utc_issue": "2026-12-03T12:00:00Z",
+              "utc_expire": "2026-12-04T12:00:00Z"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let outlook = try IEMClient.parseSPCOutlook(outlookJSON)
+        XCTAssertTrue(outlook.isActive)
+        XCTAssertTrue(outlook.text.contains("Product issued: 2026-12-03T05:48:00Z"))
+        XCTAssertTrue(outlook.text.contains("Valid: 2026-12-03T12:00:00Z"))
+        XCTAssertTrue(outlook.text.contains("Expires: 2026-12-04T12:00:00Z"))
+        XCTAssertNotNil(outlook.expiresAt)
+
+        let now = ISO8601DateFormatter().date(from: "2026-12-06T01:00:00Z")!
+        let mcdJSON = """
+        {
+          "mcds": [
+            {
+              "product_num": 2496,
+              "product_id": "202612060037-KWNS-ACUS11-SWOMCD",
+              "utc_issue": "2026-12-06T00:37:00Z",
+              "utc_expire": "2026-12-06T01:30:00Z",
+              "concerning": "TORNADO WATCH 708",
+              "watch_confidence": "95%",
+              "spcurl": "https://www.spc.noaa.gov/products/md/2026/md2496.html"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let mcd = try IEMClient.parseSPCMCDs(mcdJSON, activeAt: now)
+        XCTAssertTrue(mcd.isActive)
+        XCTAssertTrue(mcd.text.contains("Number: 2496"))
+        XCTAssertTrue(mcd.text.contains("Valid: 2026-12-06T00:37:00Z"))
+        XCTAssertTrue(mcd.text.contains("Expires: 2026-12-06T01:30:00Z"))
+        XCTAssertTrue(mcd.text.contains("Watch probability: 95%"))
+        XCTAssertTrue(mcd.text.contains("Link: https://www.spc.noaa.gov/products/md/2026/md2496.html"))
+        XCTAssertNotNil(mcd.expiresAt)
+    }
 }
