@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- On iOS, Forecaster Notes now checks coordinate-based SPC convective and WPC excessive rainfall risk outlooks, watches, and mesoscale discussions for your exact location.
 - Forecaster Notes and National Products on desktop and iOS now include all local NWS office discussions and national center discussions from WPC, CPC, SPC, NHC, and OPC.
 - On iOS, Default, Classic Default, and Nature Sounds packs are now bundled and used by default for alert, event, and lifecycle notifications.
 - In Settings, Audio, choose how scheduled readings speak and preview the system voice, rate, and pitch before saving.

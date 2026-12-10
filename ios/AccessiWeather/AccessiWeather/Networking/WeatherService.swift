@@ -152,6 +152,59 @@ actor WeatherService {
         return fetched
     }
 
+    private let iem = IEMClient()
+    private var pointProductCache: [String: (summary: IEMPointSummary, storedAt: Date)] = [:]
+
+    /// Fetches a point-based SPC or WPC outlook/discussion/watch for `location`'s exact coordinates,
+    /// cached for 5 minutes (matching desktop's `DEFAULT_TTL = 300`).
+    func pointBasedProduct(
+        _ product: ForecasterProduct,
+        for location: SavedLocation
+    ) async throws -> IEMPointSummary {
+        let coordKey = String(format: "%.4f,%.4f", locale: Locale(identifier: "en_US_POSIX"), location.latitude, location.longitude)
+        let key = "\(product.rawValue)|\(coordKey)"
+        if let cached = pointProductCache[key], Date().timeIntervalSince(cached.storedAt) < 300 {
+            return cached.summary
+        }
+        let summary: IEMPointSummary
+        switch product {
+        case .spcOutlook:
+            summary = try await iem.spcOutlook(latitude: location.latitude, longitude: location.longitude)
+        case .spcMCD:
+            summary = try await iem.spcMCDs(latitude: location.latitude, longitude: location.longitude)
+        case .spcWatches:
+            summary = try await iem.spcWatches(latitude: location.latitude, longitude: location.longitude)
+        case .wpcERO:
+            summary = try await iem.wpcOutlook(latitude: location.latitude, longitude: location.longitude)
+        case .wpcMPD:
+            summary = try await iem.wpcMPDs(latitude: location.latitude, longitude: location.longitude)
+        default:
+            throw WeatherError.unsupported("\(product.fullName) is not a point-based IEM product.")
+        }
+        pointProductCache[key] = (summary, Date())
+        return summary
+    }
+
+    /// Checks all 5 point-based SPC/WPC IEM products concurrently for `location`'s exact coordinates
+    /// and returns those currently active (matching desktop's `resolve_active_iem_tabs`).
+    func activePointBasedProducts(for location: SavedLocation) async -> Set<ForecasterProduct> {
+        guard location.isInUnitedStates else { return [] }
+        let candidates = ForecasterProduct.pointBasedProducts
+        return await withTaskGroup(of: (ForecasterProduct, Bool).self) { group in
+            for product in candidates {
+                group.addTask {
+                    let isActive = (try? await self.pointBasedProduct(product, for: location).isActive) ?? false
+                    return (product, isActive)
+                }
+            }
+            var active: Set<ForecasterProduct> = []
+            for await (product, isActive) in group where isActive {
+                active.insert(product)
+            }
+            return active
+        }
+    }
+
     func latestProduct(type: String, officeID: String) async throws -> NWSClient.ProductResponse? {
         let key = "\(type.uppercased())|\(officeID.uppercased())"
         if let cached = productCache[key], Date().timeIntervalSince(cached.storedAt) < WeatherService.cacheLifetime {

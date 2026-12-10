@@ -41,7 +41,8 @@ final class IEMClientTests: XCTestCase {
     }
 
     func testForecasterProductsCoverAllCategories() {
-        XCTAssertEqual(ForecasterProduct.allCases.count, 15)
+        XCTAssertEqual(ForecasterProduct.allCases.count, 20)
+        XCTAssertEqual(ForecasterProduct.pointBasedProducts.count, 5)
         XCTAssertEqual(ForecasterProduct.allCases.prefix(3), [.afd, .hwo, .sps])
         XCTAssertEqual(
             ForecasterProductCategory.allCases.flatMap(\.products),
@@ -74,5 +75,124 @@ final class IEMClientTests: XCTestCase {
         XCTAssertFalse(ForecasterProduct.hls.isInSeason(on: december))
         XCTAssertTrue(ForecasterProduct.hls.isInSeason(on: august))
         XCTAssertTrue(ForecasterProduct.afd.isInSeason(on: december))
+    }
+
+    func testParseSPCOutlookActiveAndEmpty() throws {
+        let activeJSON = """
+        {
+          "generated_at": "2026-06-15T16:30:00Z",
+          "outlooks": [
+            {
+              "category": "CATEGORICAL",
+              "threshold": "SLGT",
+              "valid": "2026-06-15T16:30:00Z",
+              "product_issue": "2026-06-15T16:28:00Z"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let active = try IEMClient.parseSPCOutlook(activeJSON)
+        XCTAssertTrue(active.isActive)
+        XCTAssertEqual(active.center, "SPC")
+        XCTAssertTrue(active.text.contains("Category: CATEGORICAL"))
+        XCTAssertTrue(active.text.contains("Threshold: SLGT"))
+
+        let emptyJSON = """
+        {"generated_at": "2026-12-10T23:13:50Z", "outlook": {}}
+        """.data(using: .utf8)!
+        let empty = try IEMClient.parseSPCOutlook(emptyJSON)
+        XCTAssertFalse(empty.isActive)
+        XCTAssertTrue(empty.text.contains("No matching point-based products"))
+    }
+
+    func testParseWPCOutlookActiveAndExpired() throws {
+        let json = """
+        {
+          "generated_at": "2026-07-01T12:00:00Z",
+          "outlooks": [
+            {
+              "day": 1,
+              "category": "E",
+              "threshold": "MRGL",
+              "utc_product_issue": "2026-07-01T08:00:00Z",
+              "utc_issue": "2026-07-01T12:00:00Z",
+              "utc_expire": "2026-07-02T12:00:00Z"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let iso = ISO8601DateFormatter()
+        let during = iso.date(from: "2026-07-01T18:00:00Z")!
+        let after = iso.date(from: "2026-07-02T13:00:00Z")!
+
+        let active = try IEMClient.parseWPCOutlook(json, day: 1, activeAt: during)
+        XCTAssertTrue(active.isActive)
+        XCTAssertEqual(active.center, "WPC")
+        XCTAssertTrue(active.text.contains("Threshold: MRGL"))
+
+        let expired = try IEMClient.parseWPCOutlook(json, day: 1, activeAt: after)
+        XCTAssertFalse(expired.isActive)
+        XCTAssertTrue(expired.text.contains("No active outlooks"))
+    }
+
+    func testParseSPCMCDWatchesAndWPCMPD() throws {
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-05-10T20:00:00Z")!
+
+        let mcdJSON = """
+        {
+          "mcds": [
+            {
+              "mdnum": 412,
+              "utc_issue": "2026-05-10T19:00:00Z",
+              "utc_expire": "2026-05-10T22:00:00Z",
+              "concerning": "Severe potential...Watch likely",
+              "watch_prob": "80%"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let mcd = try IEMClient.parseSPCMCDs(mcdJSON, activeAt: now)
+        XCTAssertTrue(mcd.isActive)
+        XCTAssertTrue(mcd.text.contains("Number: 412"))
+        XCTAssertTrue(mcd.text.contains("Watch probability: 80%"))
+
+        let watchJSON = """
+        {
+          "features": [
+            {
+              "properties": {
+                "type": "TOR",
+                "number": 215,
+                "issue": "2026-05-10T18:00:00Z",
+                "expire": "2026-05-11T01:00:00Z",
+                "is_pds": true
+              }
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let watch = try IEMClient.parseSPCWatches(watchJSON, activeAt: now)
+        XCTAssertTrue(watch.isActive)
+        XCTAssertTrue(watch.text.contains("Type: TOR"))
+        XCTAssertTrue(watch.text.contains("PDS: Yes"))
+
+        let mpdJSON = """
+        {
+          "mpds": [
+            {
+              "product_num": 199,
+              "product_id": "202605101930-KWBC-ACUS11-FFGMPD",
+              "utc_issue": "2026-05-10T19:30:00Z",
+              "utc_expire": "2026-05-11T00:30:00Z",
+              "concerning": "Heavy rainfall...Flash flooding possible"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let mpd = try IEMClient.parseWPCMPDs(mpdJSON, activeAt: now)
+        XCTAssertTrue(mpd.isActive)
+        XCTAssertTrue(mpd.text.contains("Number: 199"))
+        XCTAssertTrue(mpd.text.contains("Concerning: Heavy rainfall"))
     }
 }
