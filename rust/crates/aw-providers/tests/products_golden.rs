@@ -420,6 +420,29 @@ fn forecaster_tabs_match_python() {
         );
     }
 
+    let december = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 10, 12, 0, 0)
+        .single()
+        .unwrap();
+    let august = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 8, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    assert!(!tabs::is_product_in_season("HLS", december));
+    assert!(tabs::is_product_in_season("HLS", august));
+    assert!(!tabs::is_product_in_season("TWOAT", december));
+    assert!(tabs::is_product_in_season("TWOAT", august));
+    assert!(tabs::is_product_in_season("QPFHSD", december));
+    assert!(!tabs::is_product_in_season("QPFHSD", august));
+    assert_eq!(
+        tabs::national_tabs_for_date(december, true).len(),
+        tabs::NATIONAL_TABS.len()
+    );
+    assert!(tabs::national_tabs_for_date(december, false)
+        .iter()
+        .all(|(id, _)| !id.starts_with("TWO") && !id.starts_with("TWD")));
+    assert!(tabs::national_tabs_for_date(august, false)
+        .iter()
+        .all(|(id, _)| *id != "QPFHSD"));
+
     for plan in data["plans"].as_array().unwrap() {
         let loc = location(&plan["location"]);
         let (initial, pending) = tabs::forecaster_tabs(&loc);

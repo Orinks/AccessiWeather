@@ -5,9 +5,10 @@
 //! dialogs themselves are UI work.
 
 use aw_core::model::{Location, TextProduct};
-use chrono::Local;
+use chrono::{DateTime, Datelike, Local, Utc};
 
 use super::iem::AfosQuery;
+use super::national::is_hurricane_season;
 use super::py::splitlines;
 use super::service::{ForecastProductService, PiratePayload};
 use super::{ProductError, ProductResult};
@@ -156,6 +157,28 @@ pub const NATIONAL_TABS: [(&str, &str); 30] = [
     ("AHDNWC", "NWC Area Hydrologic Discussion"),
 ];
 
+/// Whether a local or national product is seasonally active on `now` (UTC).
+/// Hurricane products run June-November; WPC Heavy Snow & Icing runs October-April.
+pub fn is_product_in_season(product_type: &str, now: DateTime<Utc>) -> bool {
+    match product_type {
+        "HLS" | "TWOAT" | "TWOEP" | "TWOCP" | "TWDAT" | "TWDEP" => is_hurricane_season(now),
+        "QPFHSD" => now.month() >= 10 || now.month() <= 4,
+        _ => true,
+    }
+}
+
+/// National Products tabs visible on `now`, or all tabs when `show_all` is true.
+pub fn national_tabs_for_date(
+    now: DateTime<Utc>,
+    show_all: bool,
+) -> Vec<(&'static str, &'static str)> {
+    NATIONAL_TABS
+        .iter()
+        .copied()
+        .filter(|(id, _)| show_all || is_product_in_season(id, now))
+        .collect()
+}
+
 /// Load the latest national AFOS product for a National Products tab.
 pub fn load_national_tab(
     service: &ForecastProductService,
@@ -177,6 +200,17 @@ pub struct TabPlan {
 /// Tabs for a location: the ones created immediately, and the point-based
 /// IEM tabs to check in the background (added only if active).
 pub fn forecaster_tabs(location: &Location) -> (Vec<TabPlan>, Vec<ProductTab>) {
+    forecaster_tabs_for_date(location, Utc::now(), true)
+}
+
+/// Season-aware tab plan for a location. When `show_all` is false, off-season
+/// products (such as Hurricane Local Statements outside June-November) are
+/// omitted.
+pub fn forecaster_tabs_for_date(
+    location: &Location,
+    now: DateTime<Utc>,
+    show_all: bool,
+) -> (Vec<TabPlan>, Vec<ProductTab>) {
     let has_cwa = location
         .cwa_office
         .as_deref()
@@ -184,6 +218,9 @@ pub fn forecaster_tabs(location: &Location) -> (Vec<TabPlan>, Vec<ProductTab>) {
     let mut initial: Vec<TabPlan> = Vec::new();
     let mut pending = Vec::new();
     for tab in FORECASTER_TABS {
+        if !show_all && !is_product_in_season(tab.product_type, now) {
+            continue;
+        }
         if tab.requires_cwa && !has_cwa {
             continue;
         }

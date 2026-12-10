@@ -56,4 +56,19 @@ final class IEMClientTests: XCTestCase {
         XCTAssertEqual(NWSClient.normalizeClimateStation("PANC"), "ANC")
         XCTAssertEqual(NWSClient.normalizeClimateStation("PHL"), "PHL")
     }
+
+    func testSeasonalRelevanceFilteringMatchesDesktop() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let december = calendar.date(from: DateComponents(year: 2026, month: 12, day: 10))!
+        let august = calendar.date(from: DateComponents(year: 2026, month: 8, day: 15))!
+
+        XCTAssertFalse(NationalProduct.nhcAtlantic.isInSeason(on: december))
+        XCTAssertTrue(NationalProduct.nhcAtlantic.isInSeason(on: august))
+        XCTAssertTrue(NationalProduct.wpcHeavySnow.isInSeason(on: december))
+        XCTAssertFalse(NationalProduct.wpcHeavySnow.isInSeason(on: august))
+        XCTAssertFalse(ForecasterProduct.hls.isInSeason(on: december))
+        XCTAssertTrue(ForecasterProduct.hls.isInSeason(on: august))
+        XCTAssertTrue(ForecasterProduct.afd.isInSeason(on: december))
+    }
 }

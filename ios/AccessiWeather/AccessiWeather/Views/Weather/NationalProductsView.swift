@@ -6,6 +6,7 @@ struct NationalProductsView: View {
     @EnvironmentObject private var settings: SettingsStore
 
     @State private var selected: NationalProduct = .wpcShortRange
+    @State private var showOffSeason = false
     @State private var text: String?
     @State private var errorMessage: String?
     @State private var isLoading = false
@@ -13,19 +14,31 @@ struct NationalProductsView: View {
     @State private var summaryError: String?
     @State private var isSummarizing = false
 
+    private var visibleCenters: [NationalProductCenter] {
+        NationalProductCenter.allCases.filter { center in
+            !center.products(includeOffSeason: showOffSeason).isEmpty
+        }
+    }
+
     var body: some View {
         List {
             Section {
                 Picker("Discussion", selection: $selected) {
-                    ForEach(NationalProductCenter.allCases) { center in
+                    ForEach(visibleCenters) { center in
                         Section(center.title) {
-                            ForEach(center.products) { product in
+                            ForEach(center.products(includeOffSeason: showOffSeason)) { product in
                                 Text(product.label).tag(product)
                             }
                         }
                     }
                 }
                 .pickerStyle(.menu)
+                Toggle("Show Off-Season Discussions", isOn: $showOffSeason)
+                    .onChange(of: showOffSeason) { _, showAll in
+                        if !showAll, !selected.isInSeason() {
+                            selected = .wpcShortRange
+                        }
+                    }
             } header: {
                 SectionHeader("National Discussion")
             }

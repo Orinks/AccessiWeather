@@ -37,6 +37,15 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// Matches desktop's `is_product_in_season`: Hurricane Local Statements run June-November (UTC).
+    func isInSeason(on date: Date = Date()) -> Bool {
+        guard self == .hls else { return true }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let month = calendar.component(.month, from: date)
+        return (6...11).contains(month)
+    }
+
     var category: ForecasterProductCategory {
         switch self {
         case .afd, .hwo, .sps:
@@ -94,6 +103,8 @@ struct ForecasterNotesView: View {
     let onDismiss: (() -> Void)?
 
     @State private var resolvedOfficeID: String?
+    @State private var availableProductTypes: Set<String>?
+    @State private var showAllLocalProducts = false
     @State private var selectedProduct: ForecasterProduct
     @State private var productResponse: NWSClient.ProductResponse?
     @State private var noProduct = false
@@ -131,13 +142,31 @@ struct ForecasterNotesView: View {
         )
     }
 
+    private func visibleProducts(in category: ForecasterProductCategory) -> [ForecasterProduct] {
+        category.products.filter { product in
+            if showAllLocalProducts || product == selectedProduct || product == .afd {
+                return true
+            }
+            guard product.isInSeason() else { return false }
+            guard let availableProductTypes else { return true }
+            if product == .cli {
+                return (location ?? model.report?.location)?.isInUnitedStates ?? true
+            }
+            return availableProductTypes.contains(product.rawValue)
+        }
+    }
+
+    private var visibleCategories: [ForecasterProductCategory] {
+        ForecasterProductCategory.allCases.filter { !visibleProducts(in: $0).isEmpty }
+    }
+
     var body: some View {
         List {
             Section {
                 Picker("Discussion", selection: $selectedProduct) {
-                    ForEach(ForecasterProductCategory.allCases) { category in
+                    ForEach(visibleCategories) { category in
                         Section(category.title) {
-                            ForEach(category.products) { product in
+                            ForEach(visibleProducts(in: category)) { product in
                                 Text("\(product.fullName) (\(product.rawValue))")
                                     .accessibilityLabel(product.fullName)
                                     .tag(product)
@@ -147,12 +176,13 @@ struct ForecasterNotesView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityLabel("Local Forecaster Product")
+                Toggle("Show All Local Products", isOn: $showAllLocalProducts)
                 NavigationLink {
                     NationalProductsView()
                 } label: {
                     Label("National Center Discussions", systemImage: "map")
                 }
-                .accessibilityHint("Browse WPC, CPC, SPC, NHC, and OPC national forecast discussions")
+                .accessibilityHint("Browse WPC, CPC, SPC, NHC, OPC, and NWC national forecast discussions")
             } header: {
                 SectionHeader("Forecaster Product")
             }
@@ -251,6 +281,9 @@ struct ForecasterNotesView: View {
                     noProduct = true
                     isLoading = false
                     return
+                }
+                if availableProductTypes == nil {
+                    availableProductTypes = await model.weatherService.availableProductTypes(for: activeOfficeID)
                 }
                 if selectedProduct == .cli {
                     productResponse = try await model.weatherService.latestDailyClimateReport(

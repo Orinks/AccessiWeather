@@ -136,6 +136,21 @@ actor WeatherService {
     }
 
     private var cliLocationsCache: (locations: Set<String>, storedAt: Date)?
+    private var officeProductTypesCache: [String: (types: Set<String>, storedAt: Date)] = [:]
+
+    /// Product codes published by `officeID`, cached for 1 hour. Returns `nil` on fetch failure.
+    func availableProductTypes(for officeID: String) async -> Set<String>? {
+        let key = officeID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !key.isEmpty else { return nil }
+        if let cached = officeProductTypesCache[key], Date().timeIntervalSince(cached.storedAt) < 3600 {
+            return cached.types
+        }
+        guard let fetched = try? await nws.officeProductTypes(officeID: key), !fetched.isEmpty else {
+            return nil
+        }
+        officeProductTypesCache[key] = (fetched, Date())
+        return fetched
+    }
 
     func latestProduct(type: String, officeID: String) async throws -> NWSClient.ProductResponse? {
         let key = "\(type.uppercased())|\(officeID.uppercased())"

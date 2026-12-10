@@ -54,6 +54,10 @@ enum NationalProductCenter: String, CaseIterable, Identifiable {
     var products: [NationalProduct] {
         NationalProduct.allCases.filter { $0.center == self }
     }
+
+    func products(includeOffSeason: Bool, on date: Date = Date()) -> [NationalProduct] {
+        products.filter { includeOffSeason || $0.isInSeason(on: date) }
+    }
 }
 
 /// `NATIONAL_TABS`, in the desktop National Products dialog's order.
@@ -101,6 +105,23 @@ enum NationalProduct: String, CaseIterable, Identifiable {
     case nwcAreaHydrologic = "AHDNWC"
 
     var id: String { rawValue }
+
+    /// Matches desktop's `is_product_in_season`: NHC runs June-November (UTC);
+    /// WPC Heavy Snow & Icing runs October-April (UTC).
+    func isInSeason(on date: Date = Date()) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let month = calendar.component(.month, from: date)
+        switch self {
+        case .nhcAtlantic, .nhcEastPacific, .nhcCentralPacific,
+             .nhcAtlanticDiscussion, .nhcEastPacificDiscussion:
+            return (6...11).contains(month)
+        case .wpcHeavySnow:
+            return month >= 10 || month <= 4
+        default:
+            return true
+        }
+    }
 
     var center: NationalProductCenter {
         switch self {

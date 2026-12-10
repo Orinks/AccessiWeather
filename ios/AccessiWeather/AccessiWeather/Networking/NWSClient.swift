@@ -147,6 +147,18 @@ struct NWSClient {
         var locations: [String: String?]
     }
 
+    struct ProductTypeItem: Decodable {
+        var productCode: String
+    }
+
+    struct ProductTypesResponse: Decodable {
+        var graph: [ProductTypeItem]
+
+        enum CodingKeys: String, CodingKey {
+            case graph = "@graph"
+        }
+    }
+
     // MARK: - Requests
 
     /// NWS rejects coordinates with more than four decimal places.
@@ -250,6 +262,13 @@ struct NWSClient {
     func product(id: String) async throws -> ProductResponse {
         let productURL = NWSClient.baseURL.appendingPathComponent("products/\(id)")
         return try await http.json(ProductResponse.self, from: productURL, accept: NWSClient.ldJSON, serviceName: "NWS product", decoder: .iso8601Flexible)
+    }
+
+    /// Product codes currently published by a given local NWS office (e.g. `PHI`).
+    func officeProductTypes(officeID: String) async throws -> Set<String> {
+        let url = NWSClient.baseURL.appendingPathComponent("products/locations/\(officeID)/types")
+        let response = try await http.json(ProductTypesResponse.self, from: url, accept: NWSClient.ldJSON, serviceName: "NWS office product types", decoder: .iso8601Flexible)
+        return Set(response.graph.map { $0.productCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
     }
 
     /// Location identifiers that currently issue a given product type (e.g. climate stations for `CLI`).
