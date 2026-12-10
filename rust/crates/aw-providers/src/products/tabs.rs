@@ -158,11 +158,18 @@ pub const NATIONAL_TABS: [(&str, &str); 30] = [
 ];
 
 /// Whether a local or national product is seasonally active on `now` (UTC).
-/// Hurricane products run June-November; WPC Heavy Snow & Icing runs October-April.
+/// - Atlantic Hurricane Local Statements & Tropical Weather Outlooks (`HLS`, `TWOAT`): June 1–November 30.
+/// - East/Central Pacific Tropical Weather Outlooks (`TWOEP`, `TWOCP`): May 15–November 30.
+/// - WPC Heavy Snow & Icing (`QPFHSD`): September 15–May 15.
+/// - Tropical Weather Discussions (`TWDAT`, `TWDEP`) and all other products are issued year-round.
 pub fn is_product_in_season(product_type: &str, now: DateTime<Utc>) -> bool {
+    let (month, day) = (now.month(), now.day());
     match product_type {
-        "HLS" | "TWOAT" | "TWOEP" | "TWOCP" | "TWDAT" | "TWDEP" => is_hurricane_season(now),
-        "QPFHSD" => now.month() >= 10 || now.month() <= 4,
+        "HLS" | "TWOAT" => is_hurricane_season(now),
+        "TWOEP" | "TWOCP" => (month == 5 && day >= 15) || (6..=11).contains(&month),
+        "QPFHSD" => {
+            (month == 9 && day >= 15) || month >= 10 || month <= 4 || (month == 5 && day <= 15)
+        }
         _ => true,
     }
 }

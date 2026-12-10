@@ -423,13 +423,22 @@ fn forecaster_tabs_match_python() {
     let december = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 10, 12, 0, 0)
         .single()
         .unwrap();
+    let may_20 = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 5, 20, 12, 0, 0)
+        .single()
+        .unwrap();
     let august = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 8, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    let sep_20 = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 9, 20, 12, 0, 0)
         .single()
         .unwrap();
     assert!(!tabs::is_product_in_season("HLS", december));
     assert!(tabs::is_product_in_season("HLS", august));
-    assert!(!tabs::is_product_in_season("TWOAT", december));
-    assert!(tabs::is_product_in_season("TWOAT", august));
+    assert!(!tabs::is_product_in_season("TWOAT", may_20));
+    assert!(tabs::is_product_in_season("TWOEP", may_20));
+    assert!(tabs::is_product_in_season("TWDAT", december));
+    assert!(tabs::is_product_in_season("TWDEP", december));
+    assert!(tabs::is_product_in_season("QPFHSD", sep_20));
     assert!(tabs::is_product_in_season("QPFHSD", december));
     assert!(!tabs::is_product_in_season("QPFHSD", august));
     assert_eq!(
@@ -438,7 +447,10 @@ fn forecaster_tabs_match_python() {
     );
     assert!(tabs::national_tabs_for_date(december, false)
         .iter()
-        .all(|(id, _)| !id.starts_with("TWO") && !id.starts_with("TWD")));
+        .all(|(id, _)| !id.starts_with("TWO")));
+    assert!(tabs::national_tabs_for_date(december, false)
+        .iter()
+        .any(|(id, _)| *id == "TWDAT"));
     assert!(tabs::national_tabs_for_date(august, false)
         .iter()
         .all(|(id, _)| *id != "QPFHSD"));

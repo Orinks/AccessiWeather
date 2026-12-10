@@ -106,18 +106,23 @@ enum NationalProduct: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// Matches desktop's `is_product_in_season`: NHC runs June-November (UTC);
-    /// WPC Heavy Snow & Icing runs October-April (UTC).
+    /// Matches desktop's `is_product_in_season`:
+    /// - Atlantic Tropical Weather Outlook (`TWOAT`): June 1–November 30 (UTC)
+    /// - East/Central Pacific Tropical Weather Outlooks (`TWOEP`, `TWOCP`): May 15–November 30 (UTC)
+    /// - WPC Heavy Snow & Icing (`QPFHSD`): September 15–May 15 (UTC)
+    /// - Tropical Weather Discussions (`TWDAT`, `TWDEP`) and all other products run year-round.
     func isInSeason(on date: Date = Date()) -> Bool {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
         switch self {
-        case .nhcAtlantic, .nhcEastPacific, .nhcCentralPacific,
-             .nhcAtlanticDiscussion, .nhcEastPacificDiscussion:
+        case .nhcAtlantic:
             return (6...11).contains(month)
+        case .nhcEastPacific, .nhcCentralPacific:
+            return (month == 5 && day >= 15) || (6...11).contains(month)
         case .wpcHeavySnow:
-            return month >= 10 || month <= 4
+            return (month == 9 && day >= 15) || month >= 10 || month <= 4 || (month == 5 && day <= 15)
         default:
             return true
         }

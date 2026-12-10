@@ -60,10 +60,15 @@ final class IEMClientTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let december = calendar.date(from: DateComponents(year: 2026, month: 12, day: 10))!
+        let may20 = calendar.date(from: DateComponents(year: 2026, month: 5, day: 20))!
         let august = calendar.date(from: DateComponents(year: 2026, month: 8, day: 15))!
+        let sep20 = calendar.date(from: DateComponents(year: 2026, month: 9, day: 20))!
 
-        XCTAssertFalse(NationalProduct.nhcAtlantic.isInSeason(on: december))
-        XCTAssertTrue(NationalProduct.nhcAtlantic.isInSeason(on: august))
+        XCTAssertFalse(NationalProduct.nhcAtlantic.isInSeason(on: may20))
+        XCTAssertTrue(NationalProduct.nhcEastPacific.isInSeason(on: may20))
+        XCTAssertTrue(NationalProduct.nhcAtlanticDiscussion.isInSeason(on: december))
+        XCTAssertTrue(NationalProduct.nhcEastPacificDiscussion.isInSeason(on: december))
+        XCTAssertTrue(NationalProduct.wpcHeavySnow.isInSeason(on: sep20))
         XCTAssertTrue(NationalProduct.wpcHeavySnow.isInSeason(on: december))
         XCTAssertFalse(NationalProduct.wpcHeavySnow.isInSeason(on: august))
         XCTAssertFalse(ForecasterProduct.hls.isInSeason(on: december))
