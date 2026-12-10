@@ -5,11 +5,13 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Forecaster Notes and National Products on desktop and iOS now include all local NWS office discussions and national center discussions from WPC, CPC, SPC, NHC, and OPC.
 - On iOS, Default, Classic Default, and Nature Sounds packs are now bundled and used by default for alert, event, and lifecycle notifications.
 - In Settings, Audio, choose how scheduled readings speak and preview the system voice, rate, and pitch before saving.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- On iOS, previewing a sound pack in Settings now plays the same alert sample sound as the desktop app.
 - On iOS, tapping a Forecast Discussion, Hazardous Weather Outlook, or Special Weather Statement notification now opens Forecaster Notes immediately without flashing or focusing the main Weather screen first.
 - On iOS, tapping a Forecast Discussion or weather alert notification no longer crashes and opens the discussion directly.
 - On iOS, custom sound-pack notification clips now play reliably when the phone is locked or right after updating.

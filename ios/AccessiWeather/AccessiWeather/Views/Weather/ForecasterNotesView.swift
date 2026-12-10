@@ -1,17 +1,72 @@
 import SwiftUI
 
+enum ForecasterProductCategory: String, CaseIterable, Identifiable {
+    case core = "Core Discussions"
+    case summaries = "Local Summaries & Reports"
+    case specialized = "Fire, Hydrology & Marine"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    var products: [ForecasterProduct] {
+        ForecasterProduct.allCases.filter { $0.category == self }
+    }
+}
+
 enum ForecasterProduct: String, CaseIterable, Identifiable {
+    // Core Discussions
     case afd = "AFD"
     case hwo = "HWO"
     case sps = "SPS"
 
+    // Local Summaries & Reports
+    case now = "NOW"
+    case rws = "RWS"
+    case pns = "PNS"
+    case lsr = "LSR"
+    case cli = "CLI"
+
+    // Fire, Hydrology & Marine
+    case fwf = "FWF"
+    case ahd = "AHD"
+    case esf = "ESF"
+    case srf = "SRF"
+    case cwf = "CWF"
+    case mws = "MWS"
+    case hls = "HLS"
+    case dgt = "DGT"
+
     var id: String { rawValue }
+
+    var category: ForecasterProductCategory {
+        switch self {
+        case .afd, .hwo, .sps:
+            return .core
+        case .now, .rws, .pns, .lsr, .cli:
+            return .summaries
+        case .fwf, .ahd, .esf, .srf, .cwf, .mws, .hls, .dgt:
+            return .specialized
+        }
+    }
 
     var fullName: String {
         switch self {
         case .afd: return "Area Forecast Discussion"
         case .hwo: return "Hazardous Weather Outlook"
         case .sps: return "Special Weather Statement"
+        case .now: return "Short Term Forecast"
+        case .rws: return "Regional Weather Summary"
+        case .pns: return "Public Information Statement"
+        case .lsr: return "Local Storm Report"
+        case .cli: return "Daily Climate Report"
+        case .fwf: return "Fire Weather Forecast"
+        case .ahd: return "Area Hydrologic Discussion"
+        case .esf: return "Hydrologic Outlook"
+        case .srf: return "Surf Zone Forecast"
+        case .cwf: return "Coastal Waters Forecast"
+        case .mws: return "Marine Weather Statement"
+        case .hls: return "Hurricane Local Statement"
+        case .dgt: return "Drought Information Statement"
         }
     }
 }
@@ -81,16 +136,25 @@ struct ForecasterNotesView: View {
     var body: some View {
         List {
             Section {
-                Picker("Product", selection: $selectedProduct) {
-                    ForEach(ForecasterProduct.allCases) { product in
-                        Text(product.rawValue)
-                            .accessibilityLabel(product.fullName)
-                            .tag(product)
+                Picker("Discussion", selection: $selectedProduct) {
+                    ForEach(ForecasterProductCategory.allCases) { category in
+                        Section(category.title) {
+                            ForEach(category.products) { product in
+                                Text("\(product.fullName) (\(product.rawValue))")
+                                    .accessibilityLabel(product.fullName)
+                                    .tag(product)
+                            }
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .tint(.primary)
-                .accessibilityLabel("Product")
+                .pickerStyle(.menu)
+                .accessibilityLabel("Local Forecaster Product")
+                NavigationLink {
+                    NationalProductsView()
+                } label: {
+                    Label("National Center Discussions", systemImage: "map")
+                }
+                .accessibilityHint("Browse WPC, CPC, SPC, NHC, and OPC national forecast discussions")
             } header: {
                 SectionHeader("Forecaster Product")
             }

@@ -159,4 +159,19 @@ final class SoundPackTests: XCTestCase {
             XCTAssertNotNil(url, "Missing bundle-root fallback for \(event.canonicalNotificationFilename)")
         }
     }
+
+    @MainActor
+    func testPreviewUsesAlertSampleLikeDesktop() {
+        let packs = SoundPack.bundledPacks()
+        XCTAssertFalse(packs.isEmpty)
+        for pack in packs {
+            let expected = pack.url(for: .alert)
+            XCTAssertNotNil(expected, "Pack \(pack.id) should define an alert sample")
+            XCTAssertEqual(
+                SoundManager.previewURL(for: pack),
+                expected,
+                "Pack \(pack.id) preview should match desktop's alert sample sound"
+            )
+        }
+    }
 }

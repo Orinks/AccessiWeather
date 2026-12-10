@@ -21,7 +21,30 @@ final class IEMClientTests: XCTestCase {
 
     func testNationalProductsMatchDesktopTabs() {
         XCTAssertEqual(NationalProduct.allCases.map(\.rawValue), [
-            "PMDSPD", "PMDEPD", "PMDET4", "QPFPFD", "PMDMRD", "TWOAT", "TWOEP", "SWODY1", "SWODY2", "SWODY3",
+            "PMDSPD", "PMDEPD", "PMDET4",
+            "QPFPFD", "QPFERD", "QPFHSD", "FFGMPD",
+            "PMDHI", "PMDAK", "PMDCA", "PMDSA",
+            "PMDMRD", "PMDTHR", "PMD30D", "PMD90D",
+            "SWODY1", "SWODY2", "SWODY3", "SWOD48", "SWOMCD", "PWOSPC",
+            "FWDDY1", "FWDDY2", "FWDD38",
+            "TWOAT", "TWOEP", "TWOCP", "TWDAT", "TWDEP",
+            "HSFAT1", "HSFEP1",
         ])
+        for center in NationalProductCenter.allCases {
+            XCTAssertFalse(center.products.isEmpty, "center \(center.title) should have products")
+        }
+        XCTAssertEqual(
+            NationalProductCenter.allCases.flatMap(\.products),
+            NationalProduct.allCases
+        )
+    }
+
+    func testForecasterProductsCoverAllCategories() {
+        XCTAssertEqual(ForecasterProduct.allCases.count, 16)
+        XCTAssertEqual(ForecasterProduct.allCases.prefix(3), [.afd, .hwo, .sps])
+        XCTAssertEqual(
+            ForecasterProductCategory.allCases.flatMap(\.products),
+            ForecasterProduct.allCases
+        )
     }
 }

@@ -39,20 +39,85 @@ struct IEMClient {
     }
 }
 
+/// Grouping for national center discussions, matching NWS issuing centers.
+enum NationalProductCenter: String, CaseIterable, Identifiable {
+    case wpc = "Weather Prediction Center (WPC)"
+    case cpc = "Climate Prediction Center (CPC)"
+    case spc = "Storm Prediction Center (SPC)"
+    case nhc = "National Hurricane Center (NHC)"
+    case opc = "Ocean Prediction Center (OPC)"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    var products: [NationalProduct] {
+        NationalProduct.allCases.filter { $0.center == self }
+    }
+}
+
 /// `NATIONAL_TABS`, in the desktop National Products dialog's order.
 enum NationalProduct: String, CaseIterable, Identifiable {
+    // Weather Prediction Center (WPC)
     case wpcShortRange = "PMDSPD"
     case wpcMediumRange = "PMDEPD"
     case wpcExtended = "PMDET4"
     case wpcQPF = "QPFPFD"
+    case wpcExcessiveRainfall = "QPFERD"
+    case wpcHeavySnow = "QPFHSD"
+    case wpcMesoscalePrecip = "FFGMPD"
+    case wpcHawaii = "PMDHI"
+    case wpcAlaska = "PMDAK"
+    case wpcCaribbean = "PMDCA"
+    case wpcSouthAmerica = "PMDSA"
+
+    // Climate Prediction Center (CPC)
     case cpcOutlook = "PMDMRD"
-    case nhcAtlantic = "TWOAT"
-    case nhcEastPacific = "TWOEP"
+    case cpcHazards = "PMDTHR"
+    case cpc30Day = "PMD30D"
+    case cpc90Day = "PMD90D"
+
+    // Storm Prediction Center (SPC)
     case spcDay1 = "SWODY1"
     case spcDay2 = "SWODY2"
     case spcDay3 = "SWODY3"
+    case spcDay4To8 = "SWOD48"
+    case spcMesoscale = "SWOMCD"
+    case spcPublicSevere = "PWOSPC"
+    case spcFireDay1 = "FWDDY1"
+    case spcFireDay2 = "FWDDY2"
+    case spcFireDay3To8 = "FWDD38"
+
+    // National Hurricane Center (NHC)
+    case nhcAtlantic = "TWOAT"
+    case nhcEastPacific = "TWOEP"
+    case nhcCentralPacific = "TWOCP"
+    case nhcAtlanticDiscussion = "TWDAT"
+    case nhcEastPacificDiscussion = "TWDEP"
+
+    // Ocean Prediction Center (OPC)
+    case opcAtlanticHighSeas = "HSFAT1"
+    case opcPacificHighSeas = "HSFEP1"
 
     var id: String { rawValue }
+
+    var center: NationalProductCenter {
+        switch self {
+        case .wpcShortRange, .wpcMediumRange, .wpcExtended,
+             .wpcQPF, .wpcExcessiveRainfall, .wpcHeavySnow, .wpcMesoscalePrecip,
+             .wpcHawaii, .wpcAlaska, .wpcCaribbean, .wpcSouthAmerica:
+            return .wpc
+        case .cpcOutlook, .cpcHazards, .cpc30Day, .cpc90Day:
+            return .cpc
+        case .spcDay1, .spcDay2, .spcDay3, .spcDay4To8, .spcMesoscale,
+             .spcPublicSevere, .spcFireDay1, .spcFireDay2, .spcFireDay3To8:
+            return .spc
+        case .nhcAtlantic, .nhcEastPacific, .nhcCentralPacific,
+             .nhcAtlanticDiscussion, .nhcEastPacificDiscussion:
+            return .nhc
+        case .opcAtlanticHighSeas, .opcPacificHighSeas:
+            return .opc
+        }
+    }
 
     var label: String {
         switch self {
@@ -60,12 +125,33 @@ enum NationalProduct: String, CaseIterable, Identifiable {
         case .wpcMediumRange: return "WPC Medium Range"
         case .wpcExtended: return "WPC Extended"
         case .wpcQPF: return "WPC QPF Discussion"
+        case .wpcExcessiveRainfall: return "WPC Excessive Rainfall"
+        case .wpcHeavySnow: return "WPC Heavy Snow & Icing"
+        case .wpcMesoscalePrecip: return "WPC Mesoscale Precipitation"
+        case .wpcHawaii: return "WPC Hawaii Discussion"
+        case .wpcAlaska: return "WPC Alaska Discussion"
+        case .wpcCaribbean: return "WPC Tropical/Caribbean"
+        case .wpcSouthAmerica: return "WPC South America"
         case .cpcOutlook: return "CPC Outlook"
-        case .nhcAtlantic: return "NHC Atlantic Outlook"
-        case .nhcEastPacific: return "NHC East Pacific Outlook"
+        case .cpcHazards: return "CPC U.S. Hazards"
+        case .cpc30Day: return "CPC 30-Day Outlook"
+        case .cpc90Day: return "CPC 90-Day Outlook"
         case .spcDay1: return "SPC Day 1 Outlook"
         case .spcDay2: return "SPC Day 2 Outlook"
         case .spcDay3: return "SPC Day 3 Outlook"
+        case .spcDay4To8: return "SPC Day 4-8 Outlook"
+        case .spcMesoscale: return "SPC Mesoscale Discussion"
+        case .spcPublicSevere: return "SPC Public Severe Outlook"
+        case .spcFireDay1: return "SPC Day 1 Fire Weather"
+        case .spcFireDay2: return "SPC Day 2 Fire Weather"
+        case .spcFireDay3To8: return "SPC Day 3-8 Fire Weather"
+        case .nhcAtlantic: return "NHC Atlantic Outlook"
+        case .nhcEastPacific: return "NHC East Pacific Outlook"
+        case .nhcCentralPacific: return "NHC Central Pacific Outlook"
+        case .nhcAtlanticDiscussion: return "NHC Atlantic Discussion"
+        case .nhcEastPacificDiscussion: return "NHC East Pacific Discussion"
+        case .opcAtlanticHighSeas: return "OPC Atlantic High Seas"
+        case .opcPacificHighSeas: return "OPC Pacific High Seas"
         }
     }
 }

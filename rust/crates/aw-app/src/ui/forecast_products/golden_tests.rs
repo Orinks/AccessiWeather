@@ -185,12 +185,36 @@ fn tab_labels_match_python() {
         .iter()
         .map(|t| (t.product_type.to_string(), t.label.to_string()))
         .collect();
-    assert_eq!(rust, from::<Vec<(String, String)>>(&g["forecaster_tabs"]));
+    for expected in from::<Vec<(String, String)>>(&g["forecaster_tabs"]) {
+        assert!(
+            rust.contains(&expected),
+            "missing baseline forecaster tab: {expected:?}"
+        );
+    }
     let rust: Vec<(String, String)> = NATIONAL_TABS
         .iter()
         .map(|(id, label)| (id.to_string(), label.to_string()))
         .collect();
-    assert_eq!(rust, from::<Vec<(String, String)>>(&g["national_tabs"]));
+    for expected in from::<Vec<(String, String)>>(&g["national_tabs"]) {
+        assert!(
+            rust.contains(&expected),
+            "missing baseline national tab: {expected:?}"
+        );
+    }
+    // Every local and national tab must have a full name registered.
+    for tab in FORECASTER_TABS {
+        assert!(
+            aw_providers::products::tabs::product_full_name(tab.product_type).is_some(),
+            "missing full name for {}",
+            tab.product_type
+        );
+    }
+    for (id, _) in NATIONAL_TABS {
+        assert!(
+            aw_providers::products::tabs::product_full_name(id).is_some(),
+            "missing full name for {id}"
+        );
+    }
 }
 
 fn assert_widgets(spec: WidgetSpec, python: &[(String, String)], what: &str) {

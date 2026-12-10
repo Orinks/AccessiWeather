@@ -54,9 +54,15 @@ final class SoundManager: ObservableObject {
         playClip(at: url)
     }
 
-    /// Plays a pack's alert cue regardless of mute settings, for the preview button in Settings.
+    /// Resolves the sample clip used to preview a sound pack — matches desktop's
+    /// `aw_audio::player().play_sample`, which plays the pack's `alert` event.
+    static func previewURL(for pack: SoundPack) -> URL? {
+        pack.url(for: .alert) ?? pack.url(for: .severe) ?? pack.url(for: .alertUpdated)
+    }
+
+    /// Plays a pack's sample cue regardless of mute settings, for the preview button in Settings.
     func preview(_ pack: SoundPack) {
-        guard let url = pack.url(for: .severe) ?? pack.url(for: .alertUpdated) else { return }
+        guard let url = Self.previewURL(for: pack) else { return }
         playClip(at: url)
     }
 

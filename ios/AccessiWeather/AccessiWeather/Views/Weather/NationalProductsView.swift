@@ -16,13 +16,18 @@ struct NationalProductsView: View {
     var body: some View {
         List {
             Section {
-                Picker("Product", selection: $selected) {
-                    ForEach(NationalProduct.allCases) { product in
-                        Text(product.label).tag(product)
+                Picker("Discussion", selection: $selected) {
+                    ForEach(NationalProductCenter.allCases) { center in
+                        Section(center.title) {
+                            ForEach(center.products) { product in
+                                Text(product.label).tag(product)
+                            }
+                        }
                     }
                 }
+                .pickerStyle(.menu)
             } header: {
-                SectionHeader("National Product")
+                SectionHeader("National Discussion")
             }
 
             if isLoading {

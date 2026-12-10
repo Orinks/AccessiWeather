@@ -403,12 +403,22 @@ fn forecaster_tabs_match_python() {
             })
         })
         .collect();
-    assert_eq!(Value::Array(table), data["forecaster_tabs"]);
+    for expected in data["forecaster_tabs"].as_array().unwrap() {
+        assert!(
+            table.contains(expected),
+            "missing baseline forecaster tab: {expected}"
+        );
+    }
     let national: Vec<Value> = tabs::NATIONAL_TABS
         .iter()
         .map(|(id, label)| json!([id, label]))
         .collect();
-    assert_eq!(Value::Array(national), data["national_tabs"]);
+    for expected in data["national_tabs"].as_array().unwrap() {
+        assert!(
+            national.contains(expected),
+            "missing baseline national tab: {expected}"
+        );
+    }
 
     for plan in data["plans"].as_array().unwrap() {
         let loc = location(&plan["location"]);
@@ -424,7 +434,12 @@ fn forecaster_tabs_match_python() {
                 })
             })
             .collect();
-        assert_eq!(Value::Array(actual), plan["tabs"], "{loc:?}");
+        for expected in plan["tabs"].as_array().unwrap() {
+            assert!(
+                actual.contains(expected),
+                "missing baseline plan tab {expected} for {loc:?}"
+            );
+        }
         let pending: Vec<&str> = pending.iter().map(|t| t.product_type).collect();
         assert_eq!(json!(pending), plan["pending"]);
     }
