@@ -48,4 +48,11 @@ final class IEMClientTests: XCTestCase {
             ForecasterProduct.allCases
         )
     }
+
+    func testNormalizeClimateStationStripsUSICAOPrefix() {
+        XCTAssertEqual(NWSClient.normalizeClimateStation("KPHL"), "PHL")
+        XCTAssertEqual(NWSClient.normalizeClimateStation(" knyc "), "NYC")
+        XCTAssertEqual(NWSClient.normalizeClimateStation("PHL"), "PHL")
+        XCTAssertEqual(NWSClient.normalizeClimateStation("PAJN"), "PAJN")
+    }
 }

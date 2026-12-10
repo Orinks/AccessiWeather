@@ -143,6 +143,10 @@ struct NWSClient {
         var issuingOffice: String?
     }
 
+    struct ProductLocationsResponse: Decodable {
+        var locations: [String: String?]
+    }
+
     // MARK: - Requests
 
     /// NWS rejects coordinates with more than four decimal places.
@@ -246,6 +250,22 @@ struct NWSClient {
     func product(id: String) async throws -> ProductResponse {
         let productURL = NWSClient.baseURL.appendingPathComponent("products/\(id)")
         return try await http.json(ProductResponse.self, from: productURL, accept: NWSClient.ldJSON, serviceName: "NWS product", decoder: .iso8601Flexible)
+    }
+
+    /// Location identifiers that currently issue a given product type (e.g. climate stations for `CLI`).
+    func productLocations(type: String) async throws -> Set<String> {
+        let url = NWSClient.baseURL.appendingPathComponent("products/types/\(type)/locations")
+        let response = try await http.json(ProductLocationsResponse.self, from: url, accept: NWSClient.ldJSON, serviceName: "NWS product locations", decoder: .iso8601Flexible)
+        return Set(response.locations.keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+    }
+
+    /// CLI stations drop the leading `K` from 4-letter US ICAO identifiers (`KPHL` -> `PHL`).
+    static func normalizeClimateStation(_ stationID: String) -> String {
+        let trimmed = stationID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if trimmed.count == 4, trimmed.hasPrefix("K") {
+            return String(trimmed.dropFirst())
+        }
+        return trimmed
     }
 
     // MARK: - Conversion helpers

@@ -135,6 +135,8 @@ actor WeatherService {
         return report
     }
 
+    private var cliLocationsCache: (locations: Set<String>, storedAt: Date)?
+
     func latestProduct(type: String, officeID: String) async throws -> NWSClient.ProductResponse? {
         let key = "\(type.uppercased())|\(officeID.uppercased())"
         if let cached = productCache[key], Date().timeIntervalSince(cached.storedAt) < WeatherService.cacheLifetime {
@@ -143,6 +145,54 @@ actor WeatherService {
         let product = try await nws.latestProduct(type: type, officeID: officeID)
         productCache[key] = (product, Date())
         return product
+    }
+
+    /// Resolves the nearest NWS climate reporting station for `CLI` (e.g. `KPHL` -> `PHL`
+    /// rather than WFO `PHI`), matching desktop's `get_daily_climate_report_for_location`.
+    func latestDailyClimateReport(for location: SavedLocation?, officeID: String) async throws -> NWSClient.ProductResponse? {
+        var candidates: [String] = []
+        var seen: Set<String> = []
+        func appendCandidate(_ raw: String) {
+            let normalized = NWSClient.normalizeClimateStation(raw)
+            if !normalized.isEmpty, seen.insert(normalized).inserted {
+                candidates.append(normalized)
+            }
+        }
+
+        if let location, location.isInUnitedStates,
+           let point = try? await nws.point(latitude: location.latitude, longitude: location.longitude),
+           let stationsURL = point.observationStations,
+           let stations = try? await nws.stations(url: stationsURL) {
+            for station in stations.prefix(12) {
+                appendCandidate(station.stationIdentifier)
+            }
+        }
+        appendCandidate(officeID)
+
+        let cliLocations: Set<String>
+        if let cached = cliLocationsCache, Date().timeIntervalSince(cached.storedAt) < 3600 {
+            cliLocations = cached.locations
+        } else if let fetched = try? await nws.productLocations(type: "CLI") {
+            cliLocationsCache = (fetched, Date())
+            cliLocations = fetched
+        } else {
+            cliLocations = []
+        }
+
+        let ordered: [String]
+        if !cliLocations.isEmpty {
+            let matching = candidates.filter { cliLocations.contains($0) }
+            ordered = matching.isEmpty ? Array(candidates.prefix(3)) : matching
+        } else {
+            ordered = Array(candidates.prefix(3))
+        }
+
+        for station in ordered {
+            if let product = try await latestProduct(type: "CLI", officeID: station) {
+                return product
+            }
+        }
+        return nil
     }
 
     private var officeCache: [String: String] = [:]

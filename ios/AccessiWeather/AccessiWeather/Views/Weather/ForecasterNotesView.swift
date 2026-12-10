@@ -252,10 +252,17 @@ struct ForecasterNotesView: View {
                     isLoading = false
                     return
                 }
-                productResponse = try await model.weatherService.latestProduct(
-                    type: selectedProduct.rawValue,
-                    officeID: activeOfficeID
-                )
+                if selectedProduct == .cli {
+                    productResponse = try await model.weatherService.latestDailyClimateReport(
+                        for: location ?? model.report?.location,
+                        officeID: activeOfficeID
+                    )
+                } else {
+                    productResponse = try await model.weatherService.latestProduct(
+                        type: selectedProduct.rawValue,
+                        officeID: activeOfficeID
+                    )
+                }
                 noProduct = productResponse == nil
                 if selectedProduct == .afd, productResponse != nil {
                     model.sounds.play(.discussionUpdate)
