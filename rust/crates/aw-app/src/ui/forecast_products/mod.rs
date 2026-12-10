@@ -219,7 +219,7 @@ fn show_forecast_products_dialog(parent: &dyn WxWidget, location: &Location) {
     });
     register(d.id, d.clone());
 
-    let (initial, pending) = tabs::forecaster_tabs_for_date(location, chrono::Utc::now(), false);
+    let (initial, pending) = tabs::forecaster_tabs(location);
     for plan in initial {
         d.add_tab_panel(plan.tab, plan.autoload, None);
     }
