@@ -163,7 +163,7 @@ actor WeatherService {
            let point = try? await nws.point(latitude: location.latitude, longitude: location.longitude),
            let stationsURL = point.observationStations,
            let stations = try? await nws.stations(url: stationsURL) {
-            for station in stations.prefix(12) {
+            for station in stations {
                 appendCandidate(station.stationIdentifier)
             }
         }

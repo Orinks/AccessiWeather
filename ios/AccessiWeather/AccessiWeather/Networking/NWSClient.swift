@@ -259,10 +259,10 @@ struct NWSClient {
         return Set(response.locations.keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
     }
 
-    /// CLI stations drop the leading `K` from 4-letter US ICAO identifiers (`KPHL` -> `PHL`).
+    /// CLI stations drop the leading `K`/`P` ICAO prefix (`KPHL` -> `PHL`, `PHNL` -> `HNL`, `PANC` -> `ANC`).
     static func normalizeClimateStation(_ stationID: String) -> String {
         let trimmed = stationID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if trimmed.count == 4, trimmed.hasPrefix("K") {
+        if trimmed.count == 4, (trimmed.hasPrefix("K") || trimmed.hasPrefix("P")) {
             return String(trimmed.dropFirst())
         }
         return trimmed
