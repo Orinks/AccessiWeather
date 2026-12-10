@@ -7,7 +7,26 @@ struct IEMPointSummary: Equatable {
     let title: String
     let text: String
     let issuedAt: Date?
+    let expiresAt: Date?
     let isActive: Bool
+
+    init(
+        productID: String,
+        center: String,
+        title: String,
+        text: String,
+        issuedAt: Date?,
+        expiresAt: Date? = nil,
+        isActive: Bool
+    ) {
+        self.productID = productID
+        self.center = center
+        self.title = title
+        self.text = text
+        self.issuedAt = issuedAt
+        self.expiresAt = expiresAt
+        self.isActive = isActive
+    }
 }
 
 /// National AFOS text products and point-based SPC/WPC summaries from the Iowa Environmental Mesonet,
@@ -176,13 +195,13 @@ struct IEMClient {
     static func parseSPCOutlook(_ data: Data, day: Int = 1, maxItems: Int? = 3) throws -> IEMPointSummary {
         let object = try JSONSerialization.jsonObject(with: data)
         let title = "SPC Day \(day) Convective Outlook"
-        let lines = summaryLines(
+        let (lines, expiresAt) = summaryLines(
             title: title,
             payload: object,
             itemKeys: ["outlooks", "outlook", "features"],
             activeAt: nil,
             startKeys: [],
-            endKeys: [],
+            endKeys: ["utc_expire", "expire", "expires", "valid_end"],
             maxItems: maxItems
         )
         let text = lines.joined(separator: "\n")
@@ -192,6 +211,7 @@ struct IEMClient {
             title: title,
             text: text,
             issuedAt: generatedAt(object),
+            expiresAt: expiresAt,
             isActive: isActiveSummary(text)
         )
     }
@@ -199,7 +219,7 @@ struct IEMClient {
     static func parseSPCMCDs(_ data: Data, activeAt: Date = Date(), maxItems: Int? = 3) throws -> IEMPointSummary {
         let object = try JSONSerialization.jsonObject(with: data)
         let title = "SPC Mesoscale Discussions"
-        let lines = summaryLines(
+        let (lines, expiresAt) = summaryLines(
             title: title,
             payload: object,
             itemKeys: ["mcds", "features"],
@@ -215,6 +235,7 @@ struct IEMClient {
             title: title,
             text: text,
             issuedAt: generatedAt(object),
+            expiresAt: expiresAt,
             isActive: isActiveSummary(text)
         )
     }
@@ -266,6 +287,7 @@ struct IEMClient {
             title: title,
             text: text,
             issuedAt: generatedAt(object),
+            expiresAt: earliestExpirationDate(in: filtered, endKeys: ["expire", "utc_expire", "product_expire", "expires"]),
             isActive: isActiveSummary(text)
         )
     }
@@ -321,6 +343,7 @@ struct IEMClient {
             title: title,
             text: text,
             issuedAt: generatedAt(object),
+            expiresAt: earliestExpirationDate(in: filtered, endKeys: ["utc_expire", "expire", "expires", "valid_end"]),
             isActive: isActiveSummary(text)
         )
     }
@@ -369,6 +392,7 @@ struct IEMClient {
             title: title,
             text: text,
             issuedAt: generatedAt(object),
+            expiresAt: earliestExpirationDate(in: filtered, endKeys: ["utc_expire", "expire", "product_expire", "expires"]),
             isActive: isActiveSummary(text)
         )
     }
@@ -381,9 +405,9 @@ struct IEMClient {
         startKeys: [String],
         endKeys: [String],
         maxItems: Int?
-    ) -> [String] {
+    ) -> ([String], Date?) {
         guard let payload = object as? [String: Any] else {
-            return [title, "", "No structured data returned."]
+            return ([title, "", "No structured data returned."], nil)
         }
         var lines = [title, ""]
         appendGeneratedLines(&lines, payload: payload)
@@ -398,8 +422,9 @@ struct IEMClient {
                     ? "No active point-based products were returned for this location."
                     : "No matching point-based products were returned for this location."
             )
-            return lines
+            return (lines, nil)
         }
+        let expiresAt = earliestExpirationDate(in: items, endKeys: endKeys)
         let (visible, omitted) = limitedItems(items, maxItems: maxItems)
         for (index, rawItem) in visible.enumerated() {
             guard let item = itemData(rawItem) else { continue }
@@ -416,7 +441,15 @@ struct IEMClient {
             lines.append("")
         }
         appendOmittedCount(&lines, omitted: omitted)
-        return lines
+        return (lines, expiresAt)
+    }
+
+    private static func earliestExpirationDate(in items: [Any], endKeys: [String]) -> Date? {
+        guard !endKeys.isEmpty else { return nil }
+        return items.compactMap { rawItem -> Date? in
+            guard let data = itemData(rawItem) else { return nil }
+            return itemDate(data, keys: endKeys)
+        }.min()
     }
 
     private static func payloadItems(_ payload: [String: Any], itemKeys: [String]) -> [Any] {

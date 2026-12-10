@@ -195,4 +195,42 @@ final class IEMClientTests: XCTestCase {
         XCTAssertTrue(mpd.text.contains("Number: 199"))
         XCTAssertTrue(mpd.text.contains("Concerning: Heavy rainfall"))
     }
+
+    func testPointProductCacheInvalidatesOnceProductExpires() throws {
+        let storedAt = ISO8601DateFormatter().date(from: "2026-05-10T20:58:00Z")!
+        let watchJSON = """
+        {
+          "features": [
+            {
+              "properties": {
+                "type": "SVR",
+                "number": 512,
+                "issue": "2026-05-10T18:00:00Z",
+                "expire": "2026-05-10T21:00:00Z"
+              }
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let watch = try IEMClient.parseSPCWatches(watchJSON, activeAt: storedAt)
+        XCTAssertTrue(watch.isActive)
+        XCTAssertNotNil(watch.expiresAt)
+
+        // 1 minute later (still before expiration): cache entry is valid.
+        XCTAssertTrue(
+            WeatherService.isCachedPointSummaryValid(
+                watch,
+                storedAt: storedAt,
+                now: storedAt.addingTimeInterval(60)
+            )
+        )
+        // 2 minutes later (at expiration, still within 5-minute TTL): cache entry must invalidate.
+        XCTAssertFalse(
+            WeatherService.isCachedPointSummaryValid(
+                watch,
+                storedAt: storedAt,
+                now: storedAt.addingTimeInterval(120)
+            )
+        )
+    }
 }

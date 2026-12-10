@@ -155,15 +155,30 @@ actor WeatherService {
     private let iem = IEMClient()
     private var pointProductCache: [String: (summary: IEMPointSummary, storedAt: Date)] = [:]
 
+    static func isCachedPointSummaryValid(
+        _ summary: IEMPointSummary,
+        storedAt: Date,
+        now: Date = Date()
+    ) -> Bool {
+        guard now.timeIntervalSince(storedAt) < 300 else { return false }
+        if let expiresAt = summary.expiresAt, now >= expiresAt {
+            return false
+        }
+        return true
+    }
+
     /// Fetches a point-based SPC or WPC outlook/discussion/watch for `location`'s exact coordinates,
-    /// cached for 5 minutes (matching desktop's `DEFAULT_TTL = 300`).
+    /// cached for up to 5 minutes (matching desktop's `DEFAULT_TTL = 300`) or until the active
+    /// product's expiration time, whichever comes first.
     func pointBasedProduct(
         _ product: ForecasterProduct,
         for location: SavedLocation
     ) async throws -> IEMPointSummary {
         let coordKey = String(format: "%.4f,%.4f", locale: Locale(identifier: "en_US_POSIX"), location.latitude, location.longitude)
         let key = "\(product.rawValue)|\(coordKey)"
-        if let cached = pointProductCache[key], Date().timeIntervalSince(cached.storedAt) < 300 {
+        let now = Date()
+        if let cached = pointProductCache[key],
+           Self.isCachedPointSummaryValid(cached.summary, storedAt: cached.storedAt, now: now) {
             return cached.summary
         }
         let summary: IEMPointSummary
