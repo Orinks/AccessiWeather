@@ -28,7 +28,6 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
 
     // Fire, Hydrology & Marine
     case fwf = "FWF"
-    case ahd = "AHD"
     case esf = "ESF"
     case srf = "SRF"
     case cwf = "CWF"
@@ -44,7 +43,7 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
             return .core
         case .now, .rws, .pns, .lsr, .cli:
             return .summaries
-        case .fwf, .ahd, .esf, .srf, .cwf, .mws, .hls, .dgt:
+        case .fwf, .esf, .srf, .cwf, .mws, .hls, .dgt:
             return .specialized
         }
     }
@@ -60,7 +59,6 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
         case .lsr: return "Local Storm Report"
         case .cli: return "Daily Climate Report"
         case .fwf: return "Fire Weather Forecast"
-        case .ahd: return "Area Hydrologic Discussion"
         case .esf: return "Hydrologic Outlook"
         case .srf: return "Surf Zone Forecast"
         case .cwf: return "Coastal Waters Forecast"

@@ -71,7 +71,7 @@ const fn office_tab(product_type: &'static str, label: &'static str) -> ProductT
 }
 
 /// `ForecastProductsDialog._TABS`, in notebook order.
-pub const FORECASTER_TABS: [ProductTab; 21] = [
+pub const FORECASTER_TABS: [ProductTab; 20] = [
     office_tab("AFD", "Area Forecast Discussion"),
     office_tab("HWO", "Hazardous Weather Outlook"),
     office_tab("SPS", "Special Weather Statement"),
@@ -80,7 +80,6 @@ pub const FORECASTER_TABS: [ProductTab; 21] = [
     office_tab("PNS", "Public Information Statement"),
     office_tab("LSR", "Local Storm Report"),
     office_tab("FWF", "Fire Weather Forecast"),
-    office_tab("AHD", "Area Hydrologic Discussion"),
     office_tab("ESF", "Hydrologic Outlook"),
     office_tab("CWF", "Coastal Waters Forecast"),
     office_tab("MWS", "Marine Weather Statement"),
@@ -118,7 +117,7 @@ pub const FORECASTER_TABS: [ProductTab; 21] = [
 /// `NationalProductsDialog._TABS`: AFOS product id and tab label. Every
 /// national tab uses `cwa_office = "IEM"`, location name "National", and
 /// only the first autoloads.
-pub const NATIONAL_TABS: [(&str, &str); 29] = [
+pub const NATIONAL_TABS: [(&str, &str); 30] = [
     // Weather Prediction Center (WPC)
     ("PMDSPD", "WPC Short Range"),
     ("PMDEPD", "WPC Medium Range"),
@@ -153,6 +152,8 @@ pub const NATIONAL_TABS: [(&str, &str); 29] = [
     // Ocean Prediction Center (OPC)
     ("HSFAT1", "OPC Atlantic High Seas"),
     ("HSFEP1", "OPC Pacific High Seas"),
+    // National Water Center (NWC)
+    ("AHDNWC", "NWC Area Hydrologic Discussion"),
 ];
 
 /// Load the latest national AFOS product for a National Products tab.
@@ -333,7 +334,6 @@ pub fn product_full_name(product_type: &str) -> Option<&'static str> {
         "NOW" => "Short Term Forecast",
         "RWS" => "Regional Weather Summary",
         "FWF" => "Fire Weather Forecast",
-        "AHD" => "Area Hydrologic Discussion",
         "ESF" => "Hydrologic Outlook",
         "CWF" => "Coastal Waters Forecast",
         "MWS" => "Marine Weather Statement",
@@ -377,6 +377,7 @@ pub fn product_full_name(product_type: &str) -> Option<&'static str> {
         "FWDD38" => "SPC Day 3-8 Fire Weather Outlook (Storm Prediction Center)",
         "HSFAT1" => "OPC Atlantic High Seas Forecast (Ocean Prediction Center)",
         "HSFEP1" => "OPC Pacific High Seas Forecast (Ocean Prediction Center)",
+        "AHDNWC" => "NWC Area Hydrologic Discussion (National Water Center)",
         _ => return None,
     })
 }
@@ -451,6 +452,7 @@ pub fn empty_copy(product_type: &str, cwa_office: Option<&str>) -> String {
         "FWDD38" => "SPC Day 3-8 Fire Weather Outlook is not currently available.".into(),
         "HSFAT1" => "OPC Atlantic High Seas Forecast is not currently available.".into(),
         "HSFEP1" => "OPC Pacific High Seas Forecast is not currently available.".into(),
+        "AHDNWC" => "NWC Area Hydrologic Discussion is not currently available.".into(),
         other => format!("{other} not currently available for {office}."),
     }
 }

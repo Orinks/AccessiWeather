@@ -29,6 +29,7 @@ final class IEMClientTests: XCTestCase {
             "FWDDY1", "FWDDY2", "FWDD38",
             "TWOAT", "TWOEP", "TWOCP", "TWDAT", "TWDEP",
             "HSFAT1", "HSFEP1",
+            "AHDNWC",
         ])
         for center in NationalProductCenter.allCases {
             XCTAssertFalse(center.products.isEmpty, "center \(center.title) should have products")
@@ -40,7 +41,7 @@ final class IEMClientTests: XCTestCase {
     }
 
     func testForecasterProductsCoverAllCategories() {
-        XCTAssertEqual(ForecasterProduct.allCases.count, 16)
+        XCTAssertEqual(ForecasterProduct.allCases.count, 15)
         XCTAssertEqual(ForecasterProduct.allCases.prefix(3), [.afd, .hwo, .sps])
         XCTAssertEqual(
             ForecasterProductCategory.allCases.flatMap(\.products),

@@ -46,6 +46,7 @@ enum NationalProductCenter: String, CaseIterable, Identifiable {
     case spc = "Storm Prediction Center (SPC)"
     case nhc = "National Hurricane Center (NHC)"
     case opc = "Ocean Prediction Center (OPC)"
+    case nwc = "National Water Center (NWC)"
 
     var id: String { rawValue }
     var title: String { rawValue }
@@ -96,6 +97,9 @@ enum NationalProduct: String, CaseIterable, Identifiable {
     case opcAtlanticHighSeas = "HSFAT1"
     case opcPacificHighSeas = "HSFEP1"
 
+    // National Water Center (NWC)
+    case nwcAreaHydrologic = "AHDNWC"
+
     var id: String { rawValue }
 
     var center: NationalProductCenter {
@@ -114,6 +118,8 @@ enum NationalProduct: String, CaseIterable, Identifiable {
             return .nhc
         case .opcAtlanticHighSeas, .opcPacificHighSeas:
             return .opc
+        case .nwcAreaHydrologic:
+            return .nwc
         }
     }
 
@@ -148,6 +154,7 @@ enum NationalProduct: String, CaseIterable, Identifiable {
         case .nhcEastPacificDiscussion: return "NHC East Pacific Discussion"
         case .opcAtlanticHighSeas: return "OPC Atlantic High Seas"
         case .opcPacificHighSeas: return "OPC Pacific High Seas"
+        case .nwcAreaHydrologic: return "NWC Area Hydrologic Discussion"
         }
     }
 }
