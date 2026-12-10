@@ -37,7 +37,7 @@ struct WeatherView: View {
             .onChange(of: model.forecasterProductToOpen, initial: true) { _, request in
                 guard let request else { return }
                 model.forecasterProductToOpen = nil
-                guard let officeID = model.report?.forecastOfficeID else { return }
+                guard let officeID = request.officeID ?? model.report?.forecastOfficeID else { return }
                 forecasterRoute = ForecasterNotesRoute(officeID: officeID, product: request.product)
             }
             .toolbar {

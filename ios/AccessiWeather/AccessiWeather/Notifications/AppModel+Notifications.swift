@@ -68,18 +68,34 @@ extension AppModel {
         alertToOpen = request
     }
 
-    /// Selects the notified product's location, refreshes if needed and asks the Weather tab to open Forecaster Notes.
+    /// Selects the notified product's location, resolves its NWS forecast office (even when
+    /// using Open-Meteo or Pirate Weather), and asks the Weather tab to open Forecaster Notes.
     func openForecasterProduct(_ request: ForecasterProductOpenRequest) async {
-        if let locationID = request.locationID,
-           selectedLocation?.id != locationID,
-           let location = locationStore.location(withID: locationID) {
-            settings.selectedLocationID = location.id
-            report = nil
+        let targetLocation: SavedLocation?
+        if let locationID = request.locationID {
+            guard let location = locationStore.location(withID: locationID) else { return }
+            targetLocation = location
+            if selectedLocation?.id != location.id {
+                settings.selectedLocationID = location.id
+                report = nil
+            }
+        } else {
+            targetLocation = selectedLocation
         }
-        if report == nil || (request.locationID != nil && report?.location.id != request.locationID) || report?.forecastOfficeID == nil {
+        guard let targetLocation else { return }
+        if report?.location.id != targetLocation.id {
             await refresh(announce: false)
         }
-        forecasterProductToOpen = request
+        var officeID = request.officeID ?? (report?.location.id == targetLocation.id ? report?.forecastOfficeID : nil)
+        if officeID == nil, targetLocation.isInUnitedStates {
+            officeID = try? await weatherService.forecastOfficeID(for: targetLocation)
+        }
+        guard let officeID else { return }
+        forecasterProductToOpen = ForecasterProductOpenRequest(
+            product: request.product,
+            locationID: targetLocation.id,
+            officeID: officeID
+        )
     }
 
     // MARK: - Checks

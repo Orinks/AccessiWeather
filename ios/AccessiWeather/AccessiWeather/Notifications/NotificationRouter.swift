@@ -9,6 +9,7 @@ struct AlertOpenRequest: Equatable {
 struct ForecasterProductOpenRequest: Equatable {
     var product: ForecasterProduct
     var locationID: UUID?
+    var officeID: String?
 }
 
 enum NotificationRoute: Equatable {
