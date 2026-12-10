@@ -68,6 +68,20 @@ extension AppModel {
         alertToOpen = request
     }
 
+    /// Selects the notified product's location, refreshes if needed and asks the Weather tab to open Forecaster Notes.
+    func openForecasterProduct(_ request: ForecasterProductOpenRequest) async {
+        if let locationID = request.locationID,
+           selectedLocation?.id != locationID,
+           let location = locationStore.location(withID: locationID) {
+            settings.selectedLocationID = location.id
+            report = nil
+        }
+        if report == nil || (request.locationID != nil && report?.location.id != request.locationID) || report?.forecastOfficeID == nil {
+            await refresh(announce: false)
+        }
+        forecasterProductToOpen = request
+    }
+
     // MARK: - Checks
 
     private func notificationsAuthorized() async -> Bool {
@@ -240,6 +254,10 @@ extension AppModel {
         content.subtitle = location.name
         content.body = event.body
         content.threadIdentifier = location.id.uuidString
+        content.userInfo = [
+            NotificationRouter.locationIDKey: location.id.uuidString,
+            NotificationRouter.eventKindKey: event.kind,
+        ]
         let soundEvent = SoundEvent.forNotificationEventKind(event.kind)
         if let soundName = sounds.notificationSoundName(for: soundEvent) {
             content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))

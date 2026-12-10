@@ -35,5 +35,11 @@ struct ContentView: View {
             tab = .alerts
             Task { await model.openAlert(request) }
         }
+        .onChange(of: router.pendingForecasterProduct, initial: true) { _, request in
+            guard let request else { return }
+            router.pendingForecasterProduct = nil
+            tab = .weather
+            Task { await model.openForecasterProduct(request) }
+        }
     }
 }

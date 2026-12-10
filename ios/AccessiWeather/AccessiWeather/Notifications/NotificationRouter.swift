@@ -6,39 +6,152 @@ struct AlertOpenRequest: Equatable {
     var locationID: UUID
 }
 
-/// The notification center delegate. Shows banners while the app is open and turns a tapped
-/// alert notification into an `AlertOpenRequest` that the root view routes to the alert details.
+struct ForecasterProductOpenRequest: Equatable {
+    var product: ForecasterProduct
+    var locationID: UUID?
+}
+
+enum NotificationRoute: Equatable {
+    case alert(AlertOpenRequest)
+    case forecasterProduct(ForecasterProductOpenRequest)
+}
+
+/// The notification center delegate. Shows banners while the app is open and turns tapped
+/// alert or forecaster-product notifications into routes that the root view opens.
 /// Installed at launch so taps that cold-start the app aren't lost.
 @MainActor
 final class NotificationRouter: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationRouter()
 
-    static let alertIDKey = "alertID"
-    static let locationIDKey = "locationID"
+    nonisolated static let alertIDKey = "alertID"
+    nonisolated static let locationIDKey = "locationID"
+    nonisolated static let eventKindKey = "eventKind"
 
     @Published var pendingAlert: AlertOpenRequest?
+    @Published var pendingForecasterProduct: ForecasterProductOpenRequest?
 
     func install() {
         UNUserNotificationCenter.current().delegate = self
     }
 
+    // Use the completion-handler delegate methods instead of `nonisolated ... async` overloads:
+    // Swift's synthesized async Obj-C thunks invoke UIKit's completionHandler on a background
+    // cooperative thread, triggering an NSInternalInconsistencyException in UIApplication on iOS.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let options: UNNotificationPresentationOptions = [.banner, .list, .sound]
+        if Thread.isMainThread {
+            completionHandler(options)
+        } else {
+            DispatchQueue.main.async {
+                completionHandler(options)
+            }
+        }
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let info = response.notification.request.content.userInfo
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let alertID = info[Self.alertIDKey] as? String,
-              let locationID = (info[Self.locationIDKey] as? String).flatMap(UUID.init(uuidString:)) else { return }
-        await MainActor.run {
-            pendingAlert = AlertOpenRequest(alertID: alertID, locationID: locationID)
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let content = response.notification.request.content
+        let route = Self.parseRoute(
+            actionIdentifier: response.actionIdentifier,
+            identifier: response.notification.request.identifier,
+            userInfo: content.userInfo,
+            title: content.title,
+            threadIdentifier: content.threadIdentifier
+        )
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.apply(route)
+            }
+            completionHandler()
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.apply(route)
+                }
+                completionHandler()
+            }
+        }
+    }
+
+    private func apply(_ route: NotificationRoute?) {
+        switch route {
+        case .alert(let request):
+            pendingAlert = request
+        case .forecasterProduct(let request):
+            pendingForecasterProduct = request
+        case nil:
+            break
+        }
+    }
+
+    nonisolated static func parseRoute(
+        actionIdentifier: String,
+        identifier: String,
+        userInfo: [AnyHashable: Any],
+        title: String,
+        threadIdentifier: String
+    ) -> NotificationRoute? {
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
+        let locationID = (userInfo[locationIDKey] as? String).flatMap(UUID.init(uuidString:))
+            ?? UUID(uuidString: threadIdentifier)
+
+        if let alertID = userInfo[alertIDKey] as? String, let locationID {
+            return .alert(AlertOpenRequest(alertID: alertID, locationID: locationID))
+        }
+
+        if let product = forecasterProduct(
+            userInfo: userInfo,
+            identifier: identifier,
+            title: title
+        ) {
+            return .forecasterProduct(ForecasterProductOpenRequest(product: product, locationID: locationID))
+        }
+
+        return nil
+    }
+
+    nonisolated private static func forecasterProduct(
+        userInfo: [AnyHashable: Any],
+        identifier: String,
+        title: String
+    ) -> ForecasterProduct? {
+        if let kind = userInfo[eventKindKey] as? String,
+           let product = forecasterProduct(forEventKind: kind) {
+            return product
+        }
+        if let kind = identifier.split(separator: "-", maxSplits: 1).first.map(String.init),
+           let product = forecasterProduct(forEventKind: kind) {
+            return product
+        }
+        if let aps = userInfo["aps"] as? [AnyHashable: Any],
+           let sound = aps["sound"] as? String {
+            switch sound {
+            case SoundEvent.discussionUpdate.canonicalNotificationFilename: return .afd
+            case SoundEvent.severeRisk.canonicalNotificationFilename: return .hwo
+            case SoundEvent.alert.canonicalNotificationFilename: return .sps
+            default: break
+            }
+        }
+        let lowerTitle = title.lowercased()
+        if lowerTitle.contains("forecast discussion") { return .afd }
+        if lowerTitle.contains("hazardous weather outlook") { return .hwo }
+        if lowerTitle.contains("special weather statement") { return .sps }
+        return nil
+    }
+
+    nonisolated private static func forecasterProduct(forEventKind kind: String) -> ForecasterProduct? {
+        switch kind {
+        case "discussion_update": return .afd
+        case "hwo_update": return .hwo
+        case "sps_issued": return .sps
+        default: return nil
         }
     }
 }

@@ -38,7 +38,7 @@ struct ForecasterNotesView: View {
     @EnvironmentObject private var settings: SettingsStore
     let officeID: String
 
-    @State private var selectedProduct: ForecasterProduct = .afd
+    @State private var selectedProduct: ForecasterProduct
     @State private var productResponse: NWSClient.ProductResponse?
     @State private var noProduct = false
     @State private var errorMessage: String?
@@ -47,6 +47,11 @@ struct ForecasterNotesView: View {
     @State private var isLoading = false
     @State private var isSummarizing = false
     @State private var summaryCache: [String: String] = [:]
+
+    init(officeID: String, initialProduct: ForecasterProduct = .afd) {
+        self.officeID = officeID
+        _selectedProduct = State(initialValue: initialProduct)
+    }
 
     private var hasOpenRouterKey: Bool {
         !KeychainStore.read(.openRouter).isEmpty

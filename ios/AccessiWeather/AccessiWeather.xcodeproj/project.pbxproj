@@ -10,6 +10,7 @@
 		08C212BCE6F42412C0C8C5DD /* EventCenterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 142CE5AA151A8060E027D51D /* EventCenterView.swift */; };
 		0D0E94308A3CEB1817291495 /* aw-moderate.caf in Resources */ = {isa = PBXBuildFile; fileRef = 59CA151F02216678D2B65118 /* aw-moderate.caf */; };
 		0E84C862B28589FDC42449DE /* DataFusion.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADB03B4912525D27332C4100 /* DataFusion.swift */; };
+		21B415759A99FF564B42250B /* NotificationRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1DC7AE52A7A491544D3C1F7 /* NotificationRouterTests.swift */; };
 		222B0278B1FE2AC7688CDE2F /* NWSClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40BAE1D24DE1D07829758ADB /* NWSClient.swift */; };
 		23D38E31A8A37AC12AF07120 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC92A323527201EBFBECBE87 /* ContentView.swift */; };
 		2466D3A9B8B5E7FA867136E2 /* DailyForecastTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C991B43F020EE5AD7312DB0 /* DailyForecastTests.swift */; };
@@ -182,6 +183,7 @@
 		D6ADD2A900C3B84666D83875 /* AlertNotificationGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertNotificationGate.swift; sourceTree = "<group>"; };
 		DCB6F23A9338D3BD57222E16 /* AirNowClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirNowClientTests.swift; sourceTree = "<group>"; };
 		DDF5F702E66EEE2C813C5B22 /* aw-alert.caf */ = {isa = PBXFileReference; path = "aw-alert.caf"; sourceTree = "<group>"; };
+		E1DC7AE52A7A491544D3C1F7 /* NotificationRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationRouterTests.swift; sourceTree = "<group>"; };
 		E2CB86DAE205445A9FAE76DE /* WeatherAssistantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherAssistantTests.swift; sourceTree = "<group>"; };
 		E5F806E4D379D896928C81E9 /* noaa_radio_stations.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = noaa_radio_stations.json; sourceTree = "<group>"; };
 		E73DA258E106B22101E681E2 /* RadioStation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadioStation.swift; sourceTree = "<group>"; };
@@ -383,6 +385,7 @@
 				91B78119A095D819B10A7965 /* IEMClientTests.swift */,
 				D51AB2E0134A861CE573B4F8 /* LiveFusionTests.swift */,
 				C9D046FF5238253314F7DAF1 /* MarineForecastTests.swift */,
+				E1DC7AE52A7A491544D3C1F7 /* NotificationRouterTests.swift */,
 				D3E7D172D399CD123AF0B24A /* PushRegistrationTests.swift */,
 				AE95C55D6EBA13C1263F19AF /* SoundPackTests.swift */,
 				E2CB86DAE205445A9FAE76DE /* WeatherAssistantTests.swift */,
@@ -667,6 +670,7 @@
 				5A31069D342DC65F253A57FC /* IEMClientTests.swift in Sources */,
 				93EBE9A63C41202F673B7900 /* LiveFusionTests.swift in Sources */,
 				270F57AE3F960053181D4B9D /* MarineForecastTests.swift in Sources */,
+				21B415759A99FF564B42250B /* NotificationRouterTests.swift in Sources */,
 				B8F54D1D17A353E7FB3014A0 /* PushRegistrationTests.swift in Sources */,
 				B9655AD71AA927599755E1A6 /* SoundPackTests.swift in Sources */,
 				9F42509F099C5C2F0BE83DB4 /* WeatherAssistantTests.swift in Sources */,
