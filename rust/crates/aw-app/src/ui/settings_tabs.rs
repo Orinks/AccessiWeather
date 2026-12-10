@@ -249,6 +249,7 @@ pub(crate) struct Controls {
     pub sound_enabled: CheckBox,
     pub specific_alert_sounds_for_pack: CheckBox,
     pub sound_pack: Choice,
+    pub output_device: Choice,
     pub play_sample: Button,
     pub manage_sound_packs: Button,
     pub event_sounds_summary: StaticText,
@@ -662,6 +663,12 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
     let manage_sound_packs = button(&audio, "Manage sound packs...");
     action_row.add(&manage_sound_packs, 0, SizerFlag::empty(), 0);
     playback_section.add_sizer(&action_row, 0, LRB, 10);
+    let (_, output_device) = labeled(&audio, &playback_section, "Output &device:", true, 8, |p| {
+        choice(p, &["System default"])
+    });
+    output_device.set_tooltip(
+        "Notification sounds, NOAA Weather Radio and system speech for scheduled readings play through this device.",
+    );
     let event_sounds_section = create_section(&audio, &sizer, "When sounds play");
     let event_sounds_summary = text(&audio, "");
     event_sounds_section.add(&event_sounds_summary, 0, LRBE, 10);
@@ -1022,6 +1029,7 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         sound_enabled,
         specific_alert_sounds_for_pack,
         sound_pack,
+        output_device,
         play_sample,
         manage_sound_packs,
         event_sounds_summary,
@@ -1205,6 +1213,7 @@ impl Controls {
             (&self.sound_enabled, "Play notification sounds"),
             (&self.specific_alert_sounds_for_pack, "Use specific alert sounds for this sound pack"),
             (&self.sound_pack, "Sound pack"),
+            (&self.output_device, "Audio output device"),
             (&self.event_sounds_summary, "Event sound summary"),
             (&self.configure_event_sounds, "Choose event sounds"),
             (&self.data_source, "Weather source"),

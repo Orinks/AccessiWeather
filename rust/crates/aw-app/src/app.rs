@@ -156,6 +156,7 @@ pub fn run(args: Args) -> Result<(), AppError> {
         let _ = aw_store::save_config(&paths.config_file(), &config)
             .inspect_err(|e| tracing::error!("saving config: {e}"));
     }
+    aw_audio::output::set_preferred_device(Some(&config.settings.audio_output_device));
     tracing::info!(
         "loaded {} saved location(s) from {}",
         config.locations.len(),
@@ -307,6 +308,7 @@ fn self_check() -> Result<(), AppError> {
 pub(crate) fn refresh_runtime_settings(st: &State) {
     tracing::info!("Refreshing runtime settings");
     let settings = st.config.settings.clone();
+    aw_audio::output::set_preferred_device(Some(&settings.audio_output_device));
     st.client.reconfigure(st.live.sources(&settings), settings);
 }
 

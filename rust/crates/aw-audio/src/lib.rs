@@ -40,6 +40,7 @@ pub mod events;
 pub mod http;
 pub mod installer;
 pub mod manager;
+pub mod output;
 pub mod pack;
 pub mod player;
 mod py;

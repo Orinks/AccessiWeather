@@ -6,6 +6,7 @@
 //! blocks the caller. When playback fails the output device is reopened and
 //! the sound retried once, like `_reinitialize_sound_lib_output`.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,7 @@ use rodio::mixer::Mixer;
 use rodio::{Decoder, DeviceSinkBuilder, Player};
 
 use crate::events::is_sound_event_muted;
+use crate::output;
 use crate::pack::{self, DEFAULT_EVENT};
 
 /// The process-wide player (Python's module-level state), reading packs
@@ -30,28 +32,23 @@ pub fn player() -> &'static SoundPlayer {
 struct Output {
     mixer: Mixer,
     failed: Arc<AtomicBool>,
-    /// The default device this output opened on. rodio binds to a device id,
-    /// so it keeps playing there after Windows switches the default.
+    /// The device this output opened on. rodio binds to a device id, so it
+    /// keeps playing there after Windows switches the default or the user
+    /// picks another device.
     device_id: Option<String>,
     _keep_open: mpsc::Sender<()>,
 }
 
 impl Output {
-    /// The device errored, or Windows' default output is no longer ours.
+    /// The device errored, or it is no longer the one to play on.
     fn is_stale(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
-            || default_device_id().is_some_and(|now| self.device_id.as_ref() != Some(&now))
+            || output::target_device_id().is_some_and(|now| self.device_id.as_ref() != Some(&now))
     }
 }
 
-fn default_device_id() -> Option<String> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait};
-    let device = rodio::cpal::default_host().default_output_device()?;
-    device.id().ok().map(|id| id.to_string())
-}
-
 fn open_output() -> Result<Output, String> {
-    let device_id = default_device_id();
+    let device_id = output::target_device_id();
     let (result_tx, result_rx) = mpsc::channel();
     let (keep_tx, keep_rx) = mpsc::channel::<()>();
     let failed = Arc::new(AtomicBool::new(false));
@@ -59,7 +56,7 @@ fn open_output() -> Result<Output, String> {
     std::thread::Builder::new()
         .name("aw-audio-output".into())
         .spawn(move || {
-            let opened = DeviceSinkBuilder::from_default_device()
+            let opened = output::sink_builder()
                 .and_then(|builder| {
                     builder
                         .with_error_callback(move |err| {
@@ -67,8 +64,9 @@ fn open_output() -> Result<Output, String> {
                             flag.store(true, Ordering::SeqCst);
                         })
                         .open_sink_or_fallback()
+                        .map_err(|e| e.to_string())
                 })
-                .or_else(|_| DeviceSinkBuilder::open_default_sink());
+                .or_else(|_| DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string()));
             match opened {
                 Ok(mut sink) => {
                     sink.log_on_drop(false);
@@ -77,7 +75,7 @@ fn open_output() -> Result<Output, String> {
                     let _ = keep_rx.recv();
                 }
                 Err(e) => {
-                    let _ = result_tx.send(Err(e.to_string()));
+                    let _ = result_tx.send(Err(e));
                 }
             }
         })
@@ -102,6 +100,8 @@ struct Backend {
     active: Vec<Player>,
     /// The preview player's current stream.
     preview: Option<Player>,
+    /// System speech rendered to samples, one queue per voice.
+    speech: HashMap<u64, Player>,
 }
 
 impl Backend {
@@ -135,6 +135,9 @@ impl Backend {
         }
         for stream in self.active.drain(..) {
             stream.stop();
+        }
+        for (_, speech) in self.speech.drain() {
+            speech.stop();
         }
         self.output = None;
         match open_output() {
@@ -339,6 +342,52 @@ impl SoundPlayer {
     /// `get_available_sound_packs`.
     pub fn available_packs(&self) -> Vec<pack::AvailablePack> {
         pack::get_available_sound_packs(&self.soundpacks_dir)
+    }
+
+    // --- Speech ------------------------------------------------------------
+
+    /// Play speech a synthesizer rendered to interleaved `samples` on the
+    /// same device as app sounds. Each `voice` has its own queue:
+    /// `interrupt` drops what that voice still has queued; otherwise the
+    /// speech plays after it. Returns whether playback started.
+    pub fn play_speech(
+        &self,
+        voice: u64,
+        samples: Vec<f32>,
+        channels: u16,
+        sample_rate: u32,
+        interrupt: bool,
+    ) -> bool {
+        let (Some(channels), Some(rate)) = (
+            std::num::NonZeroU16::new(channels),
+            std::num::NonZeroU32::new(sample_rate),
+        ) else {
+            return false;
+        };
+        let mut backend = self.backend();
+        if interrupt {
+            if let Some(speech) = backend.speech.remove(&voice) {
+                speech.stop();
+            }
+        }
+        let Some(mixer) = backend.mixer() else {
+            tracing::warn!("audio backend unavailable for speech");
+            return false;
+        };
+        let player = match backend.speech.remove(&voice) {
+            Some(player) if !player.empty() => player,
+            _ => Player::connect_new(&mixer),
+        };
+        player.append(rodio::buffer::SamplesBuffer::new(channels, rate, samples));
+        backend.speech.insert(voice, player);
+        true
+    }
+
+    /// Stop speech `voice` started with [`Self::play_speech`].
+    pub fn stop_speech(&self, voice: u64) {
+        if let Some(speech) = self.backend().speech.remove(&voice) {
+            speech.stop();
+        }
     }
 
     // --- PreviewPlayer (get_preview_player()) -----------------------------

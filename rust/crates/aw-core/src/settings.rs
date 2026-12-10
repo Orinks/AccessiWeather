@@ -155,6 +155,10 @@ pub struct AppSettings {
     pub muted_sound_events: Vec<String>,
     #[serde(default)]
     pub specific_alert_sound_packs: Vec<String>,
+    /// The sound card for app sounds, the weather radio and system speech
+    /// (Settings > Audio). Empty follows the system default output.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_output_device: String,
     #[serde(default)]
     pub auto_tune_weather_radio_alerts: bool,
     #[serde(default = "d_5")]
@@ -816,6 +820,20 @@ mod tests {
         assert_eq!(
             malformed.settings.scheduled_reading_speech,
             ScheduledSpeech::default()
+        );
+    }
+
+    #[test]
+    fn audio_output_device_round_trips_and_defaults_to_system_output() {
+        let mut config = AppConfig::from_json(r#"{"settings": {}}"#).unwrap();
+        assert_eq!(config.settings.audio_output_device, "");
+        assert!(!config.to_json().unwrap().contains("audio_output_device"));
+
+        config.settings.audio_output_device = "wasapi:{0.0.0.00000000}.{external}".into();
+        let restored = AppConfig::from_json(&config.to_json().unwrap()).unwrap();
+        assert_eq!(
+            restored.settings.audio_output_device,
+            config.settings.audio_output_device
         );
     }
 

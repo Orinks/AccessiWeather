@@ -53,6 +53,8 @@ struct SettingsDialog {
     loaded_values: RefCell<Option<Map<String, Value>>>,
     speech_preview: RefCell<Option<SystemReadingVoice>>,
     speech_voices: RefCell<Vec<ScheduledVoice>>,
+    /// The saved id behind each Output device entry after "System default".
+    output_devices: RefCell<Vec<String>>,
 }
 
 const SPEECH_OUTPUTS: [ScheduledSpeechOutput; 3] = [
@@ -137,6 +139,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         loaded_values: RefCell::new(None),
         speech_preview: RefCell::new(None),
         speech_voices: RefCell::new(Vec::new()),
+        output_devices: RefCell::new(Vec::new()),
     });
     d.load_settings();
     d.bind(ok, cancel);
@@ -147,6 +150,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
     DIALOG.with(|slot| *slot.borrow_mut() = Some(d.clone()));
     let saved = d.dialog.show_modal() == ID_OK;
     d.stop_speech_preview();
+    d.use_saved_output_device();
     DIALOG.with(|slot| slot.borrow_mut().take());
     d.dialog.destroy();
     saved
@@ -316,6 +320,8 @@ impl SettingsDialog {
             self.c.push(&form);
         }
         self.load_speech(&settings.scheduled_reading_speech);
+        self.load_output_device(&settings.audio_output_device);
+        aw_audio::output::set_preferred_device(Some(&settings.audio_output_device));
         for flag in &self.cleared {
             flag.set(false);
         }
@@ -338,7 +344,63 @@ impl SettingsDialog {
             "scheduled_reading_speech".into(),
             serde_json::json!(self.collect_speech()),
         );
+        values.insert(
+            "audio_output_device".into(),
+            self.collect_output_device().into(),
+        );
         values
+    }
+
+    fn load_output_device(&self, saved: &str) {
+        let devices = aw_audio::output::output_devices();
+        let mut entries: Vec<(String, String)> =
+            devices.into_iter().map(|d| (d.id, d.name)).collect();
+        let mut choice = 0;
+        if !saved.is_empty() {
+            choice = match entries.iter().position(|(id, _)| id == saved) {
+                Some(index) => index + 1,
+                None => {
+                    entries.push((
+                        saved.to_string(),
+                        "Saved device (not connected; uses system default)".into(),
+                    ));
+                    entries.len()
+                }
+            };
+        }
+        let control = self.c.output_device;
+        control.clear();
+        control.append("System default");
+        for (_, name) in &entries {
+            control.append(name);
+        }
+        control.set_selection(choice as u32);
+        *self.output_devices.borrow_mut() = entries.into_iter().map(|(id, _)| id).collect();
+    }
+
+    /// Previews play on the device picked in the dialog, even before Save.
+    fn use_selected_output_device(&self) {
+        aw_audio::output::set_preferred_device(Some(&self.collect_output_device()));
+    }
+
+    fn use_saved_output_device(&self) {
+        let saved = self
+            .state
+            .borrow()
+            .config
+            .settings
+            .audio_output_device
+            .clone();
+        aw_audio::output::set_preferred_device(Some(&saved));
+    }
+
+    fn collect_output_device(&self) -> String {
+        self.c
+            .output_device
+            .get_selection()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| self.output_devices.borrow().get(index as usize).cloned())
+            .unwrap_or_default()
     }
 
     fn load_speech(&self, speech: &ScheduledSpeech) {
@@ -424,6 +486,7 @@ impl SettingsDialog {
     }
 
     fn on_preview_speech(&self) {
+        self.use_selected_output_device();
         let settings = self.collect_speech();
         let spoken = self
             .speech_preview
@@ -1013,6 +1076,7 @@ impl SettingsDialog {
             form.sound_pack = self.c.sound_pack.get_selection().map(|i| i as usize);
             form.selected_sound_pack().to_string()
         };
+        self.use_selected_output_device();
         aw_audio::player().play_sample(&pack);
     }
 
