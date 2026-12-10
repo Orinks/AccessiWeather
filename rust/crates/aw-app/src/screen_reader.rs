@@ -135,11 +135,55 @@ fn announce_with_interrupt(text: &str, interrupt: bool) {
     refresh();
     BACKEND.with(|b| {
         if let Some(backend) = b.borrow().as_ref() {
-            if let Err(e) = backend.speak(text, interrupt) {
+            if let Err(e) = speak(backend, text, interrupt) {
                 tracing::warn!("Failed to announce text: {e}");
             }
         }
     });
+}
+
+/// Speak through `backend`. On Windows a speech engine (SAPI5, OneCore)
+/// renders to memory and plays through the app's audio output, so speech
+/// uses the same device as app sounds (Settings > Audio > Output device);
+/// prism's own player only ever uses the system default device.
+fn speak(backend: &Backend, text: &str, interrupt: bool) -> prismer::Result<()> {
+    #[cfg(windows)]
+    if backend.supports(Features::IS_SPEECH_ENGINE) && backend.supports(Features::SPEAK_TO_MEMORY) {
+        match render(backend, text) {
+            Ok(None) => return Ok(()),
+            Ok(Some((samples, channels, rate))) => {
+                if aw_audio::player().play_speech(samples, channels, rate, interrupt) {
+                    return Ok(());
+                }
+                tracing::debug!("App audio output unavailable; speaking through prism");
+            }
+            Err(e) => tracing::debug!("Speech rendering failed ({e}); speaking through prism"),
+        }
+    }
+    backend.speak(text, interrupt)
+}
+
+/// Interleaved samples with their channel count and sample rate, or `None`
+/// when the engine produced no audio.
+#[cfg(windows)]
+fn render(backend: &Backend, text: &str) -> prismer::Result<Option<(Vec<f32>, u16, u32)>> {
+    let mut samples = Vec::new();
+    let mut format = None;
+    backend.speak_to_memory(text, |chunk, channels, rate| {
+        samples.extend_from_slice(chunk);
+        format.get_or_insert((channels, rate));
+    })?;
+    Ok(format.and_then(|(channels, rate)| {
+        let channels = u16::try_from(channels).ok()?;
+        let rate = u32::try_from(rate).ok()?;
+        (!samples.is_empty()).then_some((samples, channels, rate))
+    }))
+}
+
+fn stop(backend: &Backend) {
+    let _ = backend.stop();
+    #[cfg(windows)]
+    aw_audio::player().stop_speech();
 }
 
 fn system_voice(prism: &'static Prism) -> Option<Backend<'static>> {
@@ -211,11 +255,11 @@ impl SystemReadingVoice {
             .set_rate(settings.rate.clamp(0, 100) as f32 / 100.0)?;
         self.backend
             .set_pitch(settings.pitch.clamp(0, 100) as f32 / 100.0)?;
-        self.backend.speak(text, interrupt)
+        speak(&self.backend, text, interrupt)
     }
 
     pub(crate) fn stop(&self) {
-        let _ = self.backend.stop();
+        stop(&self.backend);
     }
 }
 
@@ -294,7 +338,7 @@ pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
         b.borrow().as_ref().is_some_and(|backend| {
             (settings.output == ScheduledSpeechOutput::Automatic
                 || backend.supports(Features::IS_SCREEN_READER))
-                && backend.speak(text, false).is_ok()
+                && speak(backend, text, false).is_ok()
         })
     });
     if spoken || settings.output == ScheduledSpeechOutput::ScreenReader {
@@ -306,7 +350,7 @@ pub(crate) fn speak_aloud(text: &str, settings: &ScheduledSpeech) -> bool {
         if voice.is_none() {
             *voice = system_voice(prism);
         }
-        match voice.as_ref().map(|backend| backend.speak(text, false)) {
+        match voice.as_ref().map(|backend| speak(backend, text, false)) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
                 tracing::warn!("System voice failed to speak: {e}");

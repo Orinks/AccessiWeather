@@ -190,8 +190,8 @@ fn run_stream(
     for chunk in buffered {
         let _ = tx.send(chunk);
     }
-    let mut device = rodio::DeviceSinkBuilder::open_default_sink()
-        .map_err(|e| format!("no audio output device: {e}"))?;
+    let mut device =
+        aw_audio::output::open_sink().map_err(|e| format!("no audio output device: {e}"))?;
     device.log_on_drop(false);
     let frame = |d: Duration| (rate as f64 * d.as_secs_f64()) as usize * channels as usize;
     device.mixer().add(StreamSource {

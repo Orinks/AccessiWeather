@@ -403,6 +403,7 @@ dependencies = [
 name = "aw-radio"
 version = "0.11.0"
 dependencies = [
+ "aw-audio",
  "aw-core",
  "aw-providers",
  "reqwest 0.12.28",
