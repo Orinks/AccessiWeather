@@ -68,34 +68,32 @@ extension AppModel {
         alertToOpen = request
     }
 
-    /// Selects the notified product's location, resolves its NWS forecast office (even when
-    /// using Open-Meteo or Pirate Weather), and asks the Weather tab to open Forecaster Notes.
-    func openForecasterProduct(_ request: ForecasterProductOpenRequest) async {
+    /// Synchronously selects the notified product's location and sets `forecasterRoute` so
+    /// `ForecasterNotesView` opens immediately without flashing or focusing the main Weather screen.
+    /// Any missing NWS office ID or weather refresh happens inside/behind the destination view.
+    @discardableResult
+    func openForecasterProductImmediately(_ request: ForecasterProductOpenRequest) -> Bool {
         let targetLocation: SavedLocation?
         if let locationID = request.locationID {
-            guard let location = locationStore.location(withID: locationID) else { return }
+            guard let location = locationStore.location(withID: locationID) else { return false }
             targetLocation = location
             if selectedLocation?.id != location.id {
                 settings.selectedLocationID = location.id
                 report = nil
+                Task { await refresh(announce: false) }
             }
         } else {
             targetLocation = selectedLocation
         }
-        guard let targetLocation else { return }
-        if report?.location.id != targetLocation.id {
-            await refresh(announce: false)
-        }
-        var officeID = request.officeID ?? (report?.location.id == targetLocation.id ? report?.forecastOfficeID : nil)
-        if officeID == nil, targetLocation.isInUnitedStates {
-            officeID = try? await weatherService.forecastOfficeID(for: targetLocation)
-        }
-        guard let officeID else { return }
-        forecasterProductToOpen = ForecasterProductOpenRequest(
-            product: request.product,
-            locationID: targetLocation.id,
-            officeID: officeID
+        let cachedOfficeID = request.officeID
+            ?? (report?.location.id == targetLocation?.id ? report?.forecastOfficeID : nil)
+        guard cachedOfficeID != nil || targetLocation != nil else { return false }
+        forecasterRoute = ForecasterNotesRoute(
+            officeID: cachedOfficeID,
+            location: targetLocation,
+            product: request.product
         )
+        return true
     }
 
     // MARK: - Checks

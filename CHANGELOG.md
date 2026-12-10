@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- On iOS, tapping a Forecast Discussion, Hazardous Weather Outlook, or Special Weather Statement notification now opens Forecaster Notes immediately without flashing or focusing the main Weather screen first.
 - On iOS, tapping a Forecast Discussion or weather alert notification no longer crashes and opens the discussion directly.
 - On iOS, custom sound-pack notification clips now play reliably when the phone is locked or right after updating.
 - Desktop notifications identify changed NWS alerts, including marine alerts, as updates and stay quiet on unchanged reissues for locations already notified.

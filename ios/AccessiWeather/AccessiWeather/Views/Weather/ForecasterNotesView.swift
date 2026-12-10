@@ -36,20 +36,32 @@ private struct WeatherReportIdentity: Equatable {
 struct ForecasterNotesView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: SettingsStore
-    let officeID: String
+    let location: SavedLocation?
+    let openedFromNotification: Bool
+    let onDismiss: (() -> Void)?
 
+    @State private var resolvedOfficeID: String?
     @State private var selectedProduct: ForecasterProduct
     @State private var productResponse: NWSClient.ProductResponse?
     @State private var noProduct = false
     @State private var errorMessage: String?
     @State private var productSummary: String?
     @State private var summaryError: String?
-    @State private var isLoading = false
+    @State private var isLoading = true
     @State private var isSummarizing = false
     @State private var summaryCache: [String: String] = [:]
 
-    init(officeID: String, initialProduct: ForecasterProduct = .afd) {
-        self.officeID = officeID
+    init(
+        officeID: String? = nil,
+        location: SavedLocation? = nil,
+        initialProduct: ForecasterProduct = .afd,
+        openedFromNotification: Bool = false,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.location = location
+        self.openedFromNotification = openedFromNotification
+        self.onDismiss = onDismiss
+        _resolvedOfficeID = State(initialValue: officeID)
         _selectedProduct = State(initialValue: initialProduct)
     }
 
@@ -58,7 +70,7 @@ struct ForecasterNotesView: View {
     }
 
     private var currentExplanationIdentity: ForecasterProductIdentity? {
-        guard let productResponse else { return nil }
+        guard let productResponse, let officeID = resolvedOfficeID else { return nil }
         return ForecasterProductIdentity(
             productType: selectedProduct.rawValue,
             officeID: officeID,
@@ -93,7 +105,7 @@ struct ForecasterNotesView: View {
                     description: Text(errorMessage)
                 )
             } else if noProduct {
-                Text("No \(selectedProduct.fullName) is currently available from the \(officeID) office.")
+                Text(noProductMessage)
                     .accessibilityElement(children: .combine)
             } else if let productResponse {
                 if let productSummary {
@@ -135,6 +147,28 @@ struct ForecasterNotesView: View {
         }
         .navigationTitle("Forecaster Notes")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let onDismiss {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onDismiss) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.backward")
+                            Text("Weather")
+                        }
+                    }
+                    .accessibilityLabel("Weather")
+                    .accessibilityHint("Returns to the main Weather screen")
+                }
+            }
+        }
+        .accessibilityAction(.escape) {
+            onDismiss?()
+        }
+        .onAppear {
+            if openedFromNotification {
+                AccessibilityNotification.ScreenChanged(nil).post()
+            }
+        }
         .onChange(of: currentExplanationIdentity) { _, _ in
             productSummary = nil
             summaryError = nil
@@ -148,9 +182,23 @@ struct ForecasterNotesView: View {
             productSummary = nil
             summaryError = nil
             do {
+                var activeOfficeID = resolvedOfficeID
+                if activeOfficeID == nil, let location {
+                    if model.report?.location.id == location.id, let reportOffice = model.report?.forecastOfficeID {
+                        activeOfficeID = reportOffice
+                    } else if location.isInUnitedStates {
+                        activeOfficeID = try await model.weatherService.forecastOfficeID(for: location)
+                    }
+                    resolvedOfficeID = activeOfficeID
+                }
+                guard let activeOfficeID else {
+                    noProduct = true
+                    isLoading = false
+                    return
+                }
                 productResponse = try await model.weatherService.latestProduct(
                     type: selectedProduct.rawValue,
-                    officeID: officeID
+                    officeID: activeOfficeID
                 )
                 noProduct = productResponse == nil
                 if selectedProduct == .afd, productResponse != nil {
@@ -158,8 +206,8 @@ struct ForecasterNotesView: View {
                     if let issuanceTime = productResponse?.issuanceTime {
                         model.recordDiscussionIssuance(
                             issuanceTime,
-                            officeID: officeID,
-                            locationName: model.report?.location.name ?? officeID
+                            officeID: activeOfficeID,
+                            locationName: location?.name ?? model.report?.location.name ?? activeOfficeID
                         )
                     }
                 }
@@ -171,8 +219,17 @@ struct ForecasterNotesView: View {
         }
     }
 
+    private var noProductMessage: String {
+        if let officeID = resolvedOfficeID {
+            return "No \(selectedProduct.fullName) is currently available from the \(officeID) office."
+        }
+        let place = location?.name ?? "this location"
+        return "No \(selectedProduct.fullName) is available for \(place)."
+    }
+
     @MainActor
     private func explain(product: NWSClient.ProductResponse) async {
+        guard let officeID = resolvedOfficeID else { return }
         let identity = ForecasterProductIdentity(
             productType: selectedProduct.rawValue,
             officeID: officeID,

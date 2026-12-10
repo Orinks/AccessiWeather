@@ -20,7 +20,7 @@ final class AppModel: ObservableObject {
     @Published var hasOpenRouterKey = !KeychainStore.read(.openRouter).isEmpty
 
     @Published var alertToOpen: AlertOpenRequest?
-    @Published var forecasterProductToOpen: ForecasterProductOpenRequest?
+    @Published var forecasterRoute: ForecasterNotesRoute?
     var notificationState: NotificationState
     let notificationStateURL: URL
     var autoRefreshTask: Task<Void, Never>?

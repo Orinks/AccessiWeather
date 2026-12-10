@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UserNotifications
 
 struct AlertOpenRequest: Equatable {
@@ -10,6 +11,13 @@ struct ForecasterProductOpenRequest: Equatable {
     var product: ForecasterProduct
     var locationID: UUID?
     var officeID: String?
+}
+
+struct ForecasterNotesRoute: Hashable {
+    var id = UUID()
+    var officeID: String?
+    var location: SavedLocation?
+    var product: ForecasterProduct
 }
 
 enum NotificationRoute: Equatable {
@@ -29,7 +37,6 @@ final class NotificationRouter: NSObject, ObservableObject, UNUserNotificationCe
     nonisolated static let eventKindKey = "eventKind"
 
     @Published var pendingAlert: AlertOpenRequest?
-    @Published var pendingForecasterProduct: ForecasterProductOpenRequest?
 
     func install() {
         UNUserNotificationCenter.current().delegate = self
@@ -86,7 +93,11 @@ final class NotificationRouter: NSObject, ObservableObject, UNUserNotificationCe
         case .alert(let request):
             pendingAlert = request
         case .forecasterProduct(let request):
-            pendingForecasterProduct = request
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                _ = AppModel.shared.openForecasterProductImmediately(request)
+            }
         case nil:
             break
         }

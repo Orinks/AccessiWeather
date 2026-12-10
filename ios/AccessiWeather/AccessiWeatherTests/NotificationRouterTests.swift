@@ -98,4 +98,49 @@ final class NotificationRouterTests: XCTestCase {
         )
         XCTAssertNil(route)
     }
+
+    @MainActor
+    func testOpenForecasterProductImmediatelySetsRouteWithoutWaitingForReport() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let settings = SettingsStore(defaults: defaults)
+        let locationsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("locations-\(suite).json")
+        let locationStore = LocationStore(fileURL: locationsURL)
+        let location = SavedLocation(
+            name: "Lumberton Township, NJ",
+            latitude: 39.96,
+            longitude: -74.81
+        )
+        locationStore.add(location)
+        settings.selectedLocationID = location.id
+
+        let model = AppModel(
+            settings: settings,
+            locationStore: locationStore,
+            notificationStateURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("notif-\(suite).json")
+        )
+        XCTAssertNil(model.report)
+        XCTAssertNil(model.forecasterRoute)
+
+        let opened = model.openForecasterProductImmediately(
+            ForecasterProductOpenRequest(product: .afd, locationID: location.id)
+        )
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.forecasterRoute?.product, .afd)
+        XCTAssertEqual(model.forecasterRoute?.location?.id, location.id)
+        XCTAssertNil(model.forecasterRoute?.officeID)
+
+        // Deleted location IDs must not open a different location's office.
+        model.forecasterRoute = nil
+        let openedDeleted = model.openForecasterProductImmediately(
+            ForecasterProductOpenRequest(product: .hwo, locationID: UUID())
+        )
+        XCTAssertFalse(openedDeleted)
+        XCTAssertNil(model.forecasterRoute)
+
+        try? FileManager.default.removeItem(at: locationsURL)
+    }
 }

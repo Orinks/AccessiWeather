@@ -1,17 +1,11 @@
 import SwiftUI
 import UIKit
 
-private struct ForecasterNotesRoute: Hashable {
-    let officeID: String
-    let product: ForecasterProduct
-}
-
 struct WeatherView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var locationStore: LocationStore
     @State private var showRadio = false
-    @State private var forecasterRoute: ForecasterNotesRoute?
 
     var body: some View {
         NavigationStack {
@@ -30,15 +24,6 @@ struct WeatherView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showRadio) {
                 RadioView(radio: model.radio, directory: model.radioStations)
-            }
-            .navigationDestination(item: $forecasterRoute) { route in
-                ForecasterNotesView(officeID: route.officeID, initialProduct: route.product)
-            }
-            .onChange(of: model.forecasterProductToOpen, initial: true) { _, request in
-                guard let request else { return }
-                model.forecasterProductToOpen = nil
-                guard let officeID = request.officeID ?? model.report?.forecastOfficeID else { return }
-                forecasterRoute = ForecasterNotesRoute(officeID: officeID, product: request.product)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
