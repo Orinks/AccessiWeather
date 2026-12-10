@@ -150,14 +150,8 @@ struct ForecasterNotesView: View {
         .toolbar {
             if let onDismiss {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(action: onDismiss) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.backward")
-                            Text("Weather")
-                        }
-                    }
-                    .accessibilityLabel("Weather")
-                    .accessibilityHint("Returns to the main Weather screen")
+                    Button("Done", action: onDismiss)
+                        .accessibilityHint("Closes Forecaster Notes")
                 }
             }
         }

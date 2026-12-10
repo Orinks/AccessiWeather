@@ -62,10 +62,5 @@ struct ContentView: View {
             tab = .alerts
             Task { await model.openAlert(request) }
         }
-        .onChange(of: model.forecasterRoute, initial: true) { _, route in
-            if route != nil {
-                tab = .weather
-            }
-        }
     }
 }
