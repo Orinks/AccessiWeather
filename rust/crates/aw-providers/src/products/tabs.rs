@@ -118,7 +118,7 @@ pub const FORECASTER_TABS: [ProductTab; 21] = [
 /// `NationalProductsDialog._TABS`: AFOS product id and tab label. Every
 /// national tab uses `cwa_office = "IEM"`, location name "National", and
 /// only the first autoloads.
-pub const NATIONAL_TABS: [(&str, &str); 31] = [
+pub const NATIONAL_TABS: [(&str, &str); 29] = [
     // Weather Prediction Center (WPC)
     ("PMDSPD", "WPC Short Range"),
     ("PMDEPD", "WPC Medium Range"),
@@ -127,8 +127,6 @@ pub const NATIONAL_TABS: [(&str, &str); 31] = [
     ("QPFERD", "WPC Excessive Rainfall"),
     ("QPFHSD", "WPC Heavy Snow & Icing"),
     ("FFGMPD", "WPC Mesoscale Precipitation"),
-    ("PMDHI", "WPC Hawaii Discussion"),
-    ("PMDAK", "WPC Alaska Discussion"),
     ("PMDCA", "WPC Tropical/Caribbean"),
     ("PMDSA", "WPC South America"),
     // Climate Prediction Center (CPC)
@@ -358,8 +356,6 @@ pub fn product_full_name(product_type: &str) -> Option<&'static str> {
         "QPFERD" => "WPC Excessive Rainfall Discussion (Weather Prediction Center)",
         "QPFHSD" => "WPC Heavy Snow and Icing Discussion (Weather Prediction Center)",
         "FFGMPD" => "WPC Mesoscale Precipitation Discussion (Weather Prediction Center)",
-        "PMDHI" => "WPC Hawaii Forecast Discussion (Weather Prediction Center)",
-        "PMDAK" => "WPC Alaska Forecast Discussion (Weather Prediction Center)",
         "PMDCA" => "WPC Tropical and Caribbean Discussion (Weather Prediction Center)",
         "PMDSA" => "WPC South America Forecast Discussion (Weather Prediction Center)",
         "PMDMRD" => "CPC 6-10 and 8-14 Day Outlook (Climate Prediction Center)",
@@ -429,8 +425,6 @@ pub fn empty_copy(product_type: &str, cwa_office: Option<&str>) -> String {
         "QPFERD" => "WPC Excessive Rainfall Discussion is not currently available.".into(),
         "QPFHSD" => "WPC Heavy Snow and Icing Discussion is not currently available.".into(),
         "FFGMPD" => "WPC Mesoscale Precipitation Discussion is not currently available.".into(),
-        "PMDHI" => "WPC Hawaii Forecast Discussion is not currently available.".into(),
-        "PMDAK" => "WPC Alaska Forecast Discussion is not currently available.".into(),
         "PMDCA" => "WPC Tropical and Caribbean Discussion is not currently available.".into(),
         "PMDSA" => "WPC South America Forecast Discussion is not currently available.".into(),
         "PMDMRD" => "CPC 6-10 and 8-14 Day Outlook is not currently available.".into(),

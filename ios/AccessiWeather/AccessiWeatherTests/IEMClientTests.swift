@@ -23,7 +23,7 @@ final class IEMClientTests: XCTestCase {
         XCTAssertEqual(NationalProduct.allCases.map(\.rawValue), [
             "PMDSPD", "PMDEPD", "PMDET4",
             "QPFPFD", "QPFERD", "QPFHSD", "FFGMPD",
-            "PMDHI", "PMDAK", "PMDCA", "PMDSA",
+            "PMDCA", "PMDSA",
             "PMDMRD", "PMDTHR", "PMD30D", "PMD90D",
             "SWODY1", "SWODY2", "SWODY3", "SWOD48", "SWOMCD", "PWOSPC",
             "FWDDY1", "FWDDY2", "FWDD38",

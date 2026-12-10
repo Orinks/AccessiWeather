@@ -65,8 +65,6 @@ enum NationalProduct: String, CaseIterable, Identifiable {
     case wpcExcessiveRainfall = "QPFERD"
     case wpcHeavySnow = "QPFHSD"
     case wpcMesoscalePrecip = "FFGMPD"
-    case wpcHawaii = "PMDHI"
-    case wpcAlaska = "PMDAK"
     case wpcCaribbean = "PMDCA"
     case wpcSouthAmerica = "PMDSA"
 
@@ -104,7 +102,7 @@ enum NationalProduct: String, CaseIterable, Identifiable {
         switch self {
         case .wpcShortRange, .wpcMediumRange, .wpcExtended,
              .wpcQPF, .wpcExcessiveRainfall, .wpcHeavySnow, .wpcMesoscalePrecip,
-             .wpcHawaii, .wpcAlaska, .wpcCaribbean, .wpcSouthAmerica:
+             .wpcCaribbean, .wpcSouthAmerica:
             return .wpc
         case .cpcOutlook, .cpcHazards, .cpc30Day, .cpc90Day:
             return .cpc
@@ -128,8 +126,6 @@ enum NationalProduct: String, CaseIterable, Identifiable {
         case .wpcExcessiveRainfall: return "WPC Excessive Rainfall"
         case .wpcHeavySnow: return "WPC Heavy Snow & Icing"
         case .wpcMesoscalePrecip: return "WPC Mesoscale Precipitation"
-        case .wpcHawaii: return "WPC Hawaii Discussion"
-        case .wpcAlaska: return "WPC Alaska Discussion"
         case .wpcCaribbean: return "WPC Tropical/Caribbean"
         case .wpcSouthAmerica: return "WPC South America"
         case .cpcOutlook: return "CPC Outlook"
