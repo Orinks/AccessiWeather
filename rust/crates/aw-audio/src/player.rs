@@ -6,6 +6,7 @@
 //! blocks the caller. When playback fails the output device is reopened and
 //! the sound retried once, like `_reinitialize_sound_lib_output`.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,8 +100,8 @@ struct Backend {
     active: Vec<Player>,
     /// The preview player's current stream.
     preview: Option<Player>,
-    /// System speech rendered to samples, queued in order.
-    speech: Option<Player>,
+    /// System speech rendered to samples, one queue per voice.
+    speech: HashMap<u64, Player>,
 }
 
 impl Backend {
@@ -135,7 +136,7 @@ impl Backend {
         for stream in self.active.drain(..) {
             stream.stop();
         }
-        if let Some(speech) = self.speech.take() {
+        for (_, speech) in self.speech.drain() {
             speech.stop();
         }
         self.output = None;
@@ -346,10 +347,12 @@ impl SoundPlayer {
     // --- Speech ------------------------------------------------------------
 
     /// Play speech a synthesizer rendered to interleaved `samples` on the
-    /// same device as app sounds. `interrupt` drops speech still queued;
-    /// otherwise it plays after it. Returns whether playback started.
+    /// same device as app sounds. Each `voice` has its own queue:
+    /// `interrupt` drops what that voice still has queued; otherwise the
+    /// speech plays after it. Returns whether playback started.
     pub fn play_speech(
         &self,
+        voice: u64,
         samples: Vec<f32>,
         channels: u16,
         sample_rate: u32,
@@ -363,7 +366,7 @@ impl SoundPlayer {
         };
         let mut backend = self.backend();
         if interrupt {
-            if let Some(speech) = backend.speech.take() {
+            if let Some(speech) = backend.speech.remove(&voice) {
                 speech.stop();
             }
         }
@@ -371,25 +374,20 @@ impl SoundPlayer {
             tracing::warn!("audio backend unavailable for speech");
             return false;
         };
-        let player = match backend.speech.take() {
+        let player = match backend.speech.remove(&voice) {
             Some(player) if !player.empty() => player,
             _ => Player::connect_new(&mixer),
         };
         player.append(rodio::buffer::SamplesBuffer::new(channels, rate, samples));
-        backend.speech = Some(player);
+        backend.speech.insert(voice, player);
         true
     }
 
-    /// Stop speech started with [`Self::play_speech`].
-    pub fn stop_speech(&self) {
-        if let Some(speech) = self.backend().speech.take() {
+    /// Stop speech `voice` started with [`Self::play_speech`].
+    pub fn stop_speech(&self, voice: u64) {
+        if let Some(speech) = self.backend().speech.remove(&voice) {
             speech.stop();
         }
-    }
-
-    /// Whether speech from [`Self::play_speech`] is still playing.
-    pub fn is_speaking(&self) -> bool {
-        self.backend().speech.as_ref().is_some_and(|p| !p.empty())
     }
 
     // --- PreviewPlayer (get_preview_player()) -----------------------------
