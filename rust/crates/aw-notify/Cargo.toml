@@ -17,7 +17,7 @@ regex = "1"
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Data_Xml_Dom",
     "Foundation",
     "UI_Notifications",
