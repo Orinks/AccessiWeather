@@ -5,6 +5,17 @@ import { sha256Hex, type NwsAlert } from "./alerts";
 export const PRODUCT_RATE_LIMIT_MS = 30 * 60_000;
 const WET_INTENSITY = 0.01;
 
+export interface PendingEventPush {
+  token: string;
+  environment: string;
+  locationId: string;
+  locationName: string;
+  kind: string;
+  title: string;
+  body: string;
+  expiresAt: number;
+}
+
 export interface ProductState {
   issuance?: string | null;
   hash?: string | null;
@@ -13,6 +24,7 @@ export interface ProductState {
   lastNotified?: number | null;
   rank?: number | null;
   threshold?: string | null;
+  pending?: PendingEventPush[] | null;
 }
 
 export interface MesoscaleDiscussion {
@@ -167,6 +179,12 @@ function rawItems(json: unknown, keys: string[]): Record<string, any>[] {
       return val
         .filter((item): item is Record<string, any> => Boolean(item && typeof item === "object"))
         .map((item) => (item.properties && typeof item.properties === "object" ? (item.properties as Record<string, any>) : item));
+    }
+    if (val && typeof val === "object") {
+      const record = val as Record<string, any>;
+      if (Object.keys(record).length > 0) {
+        return [record.properties && typeof record.properties === "object" ? (record.properties as Record<string, any>) : record];
+      }
     }
   }
   return [];

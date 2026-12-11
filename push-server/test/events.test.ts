@@ -168,4 +168,21 @@ describe("IEM mesoscale discussions and outlook upgrades", () => {
     expect(eroUp.event?.title).toBe("Excessive Rainfall Outlook Upgraded to Moderate Risk");
     expect(eroUp.event?.body("Austin")).toBe("WPC Day 1 Excessive Rainfall Outlook for Austin upgraded from Marginal Risk to Moderate Risk (level 3 of 4).");
   });
+
+  it("parses single-object outlook payloads returned by IEM SPC and WPC endpoints", () => {
+    const spcSingle = parseSpcOutlookRisk(
+      { outlook: { category: "CATEGORICAL", threshold: "ENH", utc_expire: "2026-05-11T12:00:00Z" } },
+      now,
+    );
+    expect(spcSingle).toEqual({ rank: 4, threshold: "ENH", label: "Enhanced Risk" });
+
+    const wpcSingle = parseWpcEroRisk(
+      { outlook: { threshold: "SLGT", utc_issue: "2026-05-10T12:00:00Z", utc_expire: "2026-05-11T12:00:00Z" } },
+      now,
+    );
+    expect(wpcSingle).toEqual({ rank: 2, threshold: "SLGT", label: "Slight Risk" });
+
+    const emptyObj = parseWpcEroRisk({ outlook: {} }, now);
+    expect(emptyObj).toEqual({ rank: 0, threshold: null, label: "None" });
+  });
 });

@@ -197,6 +197,7 @@ impl Iem<'_> {
                 window_end: end,
                 window_keys: &["utc_issue", "product_issue", "issue", "valid"],
                 max_items,
+                live_mcd_fields: true,
             },
         );
         Ok(structured("SPC_MCD", "SPC", title, lines))
@@ -438,6 +439,26 @@ fn append_omitted_count(lines: &mut Vec<String>, omitted: usize) {
     }
 }
 
+/// Append `label: value` for the first present key in `keys` (`value not in (None, "")`).
+fn push_first_fields(
+    lines: &mut Vec<String>,
+    item: &Map<String, Value>,
+    fields: &[(&str, &[&str])],
+) {
+    for (label, keys) in fields {
+        for key in *keys {
+            match item.get(*key) {
+                None | Some(Value::Null) => continue,
+                Some(Value::String(s)) if s.is_empty() => continue,
+                Some(value) => {
+                    lines.push(format!("{label}: {}", py_str(value)));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Append `label: value` for each present field (`value not in (None, "")`).
 fn push_fields(lines: &mut Vec<String>, item: &Map<String, Value>, fields: &[(&str, &str)]) {
     for (label, key) in fields {
@@ -483,6 +504,7 @@ struct SummarySpec<'a> {
     window_end: Option<&'a Timestamp>,
     window_keys: &'a [&'a str],
     max_items: Option<i64>,
+    live_mcd_fields: bool,
 }
 
 /// `_spc_summary_lines`.
@@ -516,19 +538,36 @@ fn summary_lines(title: &str, payload: &Value, spec: &SummarySpec) -> Vec<String
             continue;
         };
         lines.push(format!("Product {}:", index + 1));
-        push_fields(
-            &mut lines,
-            item,
-            &[
-                ("Number", "mdnum"),
-                ("Category", "category"),
-                ("Threshold", "threshold"),
-                ("Valid", "valid"),
-                ("Issued", "product_issue"),
-                ("Concerning", "concerning"),
-                ("Watch probability", "watch_prob"),
-            ],
-        );
+        if spec.live_mcd_fields && item.get("mdnum").is_none() {
+            push_first_fields(
+                &mut lines,
+                item,
+                &[
+                    ("Number", &["product_num", "number"]),
+                    ("Product ID", &["product_id"]),
+                    ("Category", &["category"]),
+                    ("Threshold", &["threshold"]),
+                    ("Valid", &["valid"]),
+                    ("Issued", &["product_issue", "utc_issue", "issue"]),
+                    ("Concerning", &["concerning"]),
+                    ("Watch probability", &["watch_prob", "watch_confidence"]),
+                ],
+            );
+        } else {
+            push_fields(
+                &mut lines,
+                item,
+                &[
+                    ("Number", "mdnum"),
+                    ("Category", "category"),
+                    ("Threshold", "threshold"),
+                    ("Valid", "valid"),
+                    ("Issued", "product_issue"),
+                    ("Concerning", "concerning"),
+                    ("Watch probability", "watch_prob"),
+                ],
+            );
+        }
         lines.push(String::new());
     }
     append_omitted_count(&mut lines, omitted);
@@ -701,4 +740,54 @@ fn mpd_summary_lines(
     }
     append_omitted_count(&mut lines, omitted);
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn spc_mcd_summary_emits_live_iem_identity_fields() {
+        let payload = json!({
+            "mcds": [{
+                "product_num": 2496,
+                "product_id": "202612101500-KWNS-ACUS11-SWOMCD",
+                "utc_issue": "2026-12-10T15:00:00Z",
+                "utc_expire": "2026-12-10T17:00:00Z",
+                "concerning": "Severe potential...Watch likely",
+                "watch_confidence": "80%"
+            }]
+        });
+        let now = DateTime::parse_from_rfc3339("2026-12-10T15:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let lines = summary_lines(
+            "SPC Mesoscale Discussions",
+            &payload,
+            &SummarySpec {
+                item_keys: &["mcds", "features"],
+                active_at: Some(now),
+                start_keys: &["utc_issue", "product_issue", "issue", "valid"],
+                end_keys: &["utc_expire", "product_expire", "expire", "expires"],
+                window_start: None,
+                window_end: None,
+                window_keys: &["utc_issue", "product_issue", "issue", "valid"],
+                max_items: None,
+                live_mcd_fields: true,
+            },
+        );
+        let text = lines.join("\n");
+        assert!(text.contains("Number: 2496"), "{text}");
+        assert!(
+            text.contains("Product ID: 202612101500-KWNS-ACUS11-SWOMCD"),
+            "{text}"
+        );
+        assert!(text.contains("Issued: 2026-12-10T15:00:00Z"), "{text}");
+        assert!(
+            text.contains("Concerning: Severe potential...Watch likely"),
+            "{text}"
+        );
+        assert!(text.contains("Watch probability: 80%"), "{text}");
+    }
 }

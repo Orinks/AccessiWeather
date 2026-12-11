@@ -157,7 +157,7 @@ final class NotificationRouter: NSObject, ObservableObject, UNUserNotificationCe
         if lowerTitle.contains("special weather statement") { return .sps }
         if lowerTitle.contains("mesoscale discussion") { return .spcMCD }
         if lowerTitle.contains("precipitation discussion") { return .wpcMPD }
-        if lowerTitle.contains("convective outlook") { return .spcOutlook }
+        if lowerTitle.contains("convective outlook") || lowerTitle.contains("spc outlook") { return .spcOutlook }
         if lowerTitle.contains("excessive rainfall outlook") { return .wpcERO }
         return nil
     }
