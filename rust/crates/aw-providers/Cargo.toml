@@ -19,7 +19,7 @@ reqwest.workspace = true
 url.workspace = true
 deunicode = "1"
 regex = "1"
-sha1 = "0.10"
+sha1 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = ["Devices_Geolocation", "Foundation"] }
