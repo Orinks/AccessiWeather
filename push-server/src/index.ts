@@ -494,12 +494,16 @@ export async function runCheck(env: Env, now: number): Promise<void> {
               : wpcEroChange(prev, parseWpcEroRisk(data, now));
       const pending: PendingEventPush[] = (prev?.pending ?? []).filter((p) => p.expiresAt > now);
       if (event) {
-        const byKey = new Map(pending.map((p, idx) => [`${p.token}|${p.kind}|${p.locationId}`, idx]));
+        const isOutlook = type === "SPC_OUTLOOK" || type === "WPC_ERO";
+        const keyFor = (p: Pick<PendingEventPush, "token" | "kind" | "locationId" | "title" | "body">) =>
+          isOutlook
+            ? `${p.token}|${p.kind}|${p.locationId}`
+            : `${p.token}|${p.kind}|${p.locationId}|${p.title}|${p.body}`;
+        const byKey = new Map(pending.map((p, idx) => [keyFor(p), idx]));
         const notified = new Set<string>();
         for (const row of iemRecipients.get(key)?.rows ?? []) {
           if (notified.has(row.token)) continue;
           notified.add(row.token);
-          const dedup = `${row.token}|${event.kind}|${row.location_id}`;
           const item: PendingEventPush = {
             token: row.token,
             environment: row.environment,
@@ -510,6 +514,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
             body: event.body(row.name),
             expiresAt: now + 2 * 3600_000,
           };
+          const dedup = keyFor(item);
           const existingIdx = byKey.get(dedup);
           if (existingIdx !== undefined) {
             pending[existingIdx] = item;
