@@ -2,6 +2,7 @@ import SwiftUI
 
 enum ForecasterProductCategory: String, CaseIterable, Identifiable {
     case core = "Core Discussions"
+    case pointOutlooks = "Point-Based Risk Outlooks"
     case summaries = "Local Summaries & Reports"
     case specialized = "Fire, Hydrology & Marine"
 
@@ -18,6 +19,13 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
     case afd = "AFD"
     case hwo = "HWO"
     case sps = "SPS"
+
+    // Point-Based Risk Outlooks (IEM, for exact location coordinates)
+    case spcOutlook = "SPC_OUTLOOK"
+    case spcMCD = "SPC_MCD"
+    case spcWatches = "SPC_WATCHES"
+    case wpcERO = "WPC_ERO"
+    case wpcMPD = "WPC_MPD"
 
     // Local Summaries & Reports
     case now = "NOW"
@@ -37,6 +45,14 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    static let pointBasedProducts: [ForecasterProduct] = [
+        .spcOutlook, .spcMCD, .spcWatches, .wpcERO, .wpcMPD,
+    ]
+
+    var isPointBased: Bool {
+        category == .pointOutlooks
+    }
+
     /// Matches desktop's `is_product_in_season`: Hurricane Local Statements run June-November (UTC).
     func isInSeason(on date: Date = Date()) -> Bool {
         guard self == .hls else { return true }
@@ -50,6 +66,8 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
         switch self {
         case .afd, .hwo, .sps:
             return .core
+        case .spcOutlook, .spcMCD, .spcWatches, .wpcERO, .wpcMPD:
+            return .pointOutlooks
         case .now, .rws, .pns, .lsr, .cli:
             return .summaries
         case .fwf, .esf, .srf, .cwf, .mws, .hls, .dgt:
@@ -62,6 +80,11 @@ enum ForecasterProduct: String, CaseIterable, Identifiable {
         case .afd: return "Area Forecast Discussion"
         case .hwo: return "Hazardous Weather Outlook"
         case .sps: return "Special Weather Statement"
+        case .spcOutlook: return "SPC Day 1 Convective Outlook"
+        case .spcMCD: return "SPC Mesoscale Discussions"
+        case .spcWatches: return "SPC Watches"
+        case .wpcERO: return "WPC Day 1 Excessive Rainfall Outlook"
+        case .wpcMPD: return "WPC Mesoscale Precipitation Discussions"
         case .now: return "Short Term Forecast"
         case .rws: return "Regional Weather Summary"
         case .pns: return "Public Information Statement"
@@ -104,6 +127,8 @@ struct ForecasterNotesView: View {
 
     @State private var resolvedOfficeID: String?
     @State private var availableProductTypes: Set<String>?
+    @State private var activePointProducts: Set<ForecasterProduct> = []
+    @State private var didCheckPointProducts = false
     @State private var showAllLocalProducts = false
     @State private var selectedProduct: ForecasterProduct
     @State private var productResponse: NWSClient.ProductResponse?
@@ -133,8 +158,13 @@ struct ForecasterNotesView: View {
         !KeychainStore.read(.openRouter).isEmpty
     }
 
+    private var activeLocation: SavedLocation? {
+        location ?? model.report?.location
+    }
+
     private var currentExplanationIdentity: ForecasterProductIdentity? {
-        guard let productResponse, let officeID = resolvedOfficeID else { return nil }
+        guard let productResponse,
+              let officeID = resolvedOfficeID ?? productResponse.issuingOffice else { return nil }
         return ForecasterProductIdentity(
             productType: selectedProduct.rawValue,
             officeID: officeID,
@@ -147,10 +177,13 @@ struct ForecasterNotesView: View {
             if showAllLocalProducts || product == selectedProduct || product == .afd {
                 return true
             }
+            if product.isPointBased {
+                return activePointProducts.contains(product)
+            }
             guard product.isInSeason() else { return false }
             guard let availableProductTypes else { return true }
             if product == .cli {
-                return (location ?? model.report?.location)?.isInUnitedStates ?? true
+                return activeLocation?.isInUnitedStates ?? true
             }
             return availableProductTypes.contains(product.rawValue)
         }
@@ -268,6 +301,37 @@ struct ForecasterNotesView: View {
             productSummary = nil
             summaryError = nil
             do {
+                if !didCheckPointProducts, let currentLocation = activeLocation, currentLocation.isInUnitedStates {
+                    didCheckPointProducts = true
+                    Task {
+                        let active = await model.weatherService.activePointBasedProducts(for: currentLocation)
+                        await MainActor.run {
+                            activePointProducts = active
+                        }
+                    }
+                }
+                if selectedProduct.isPointBased {
+                    guard let currentLocation = activeLocation else {
+                        noProduct = true
+                        isLoading = false
+                        return
+                    }
+                    let summary = try await model.weatherService.pointBasedProduct(selectedProduct, for: currentLocation)
+                    if summary.isActive {
+                        activePointProducts.insert(selectedProduct)
+                    } else {
+                        activePointProducts.remove(selectedProduct)
+                    }
+                    productResponse = NWSClient.ProductResponse(
+                        id: summary.productID,
+                        issuanceTime: summary.issuedAt,
+                        productText: summary.text,
+                        issuingOffice: summary.center
+                    )
+                    noProduct = false
+                    isLoading = false
+                    return
+                }
                 var activeOfficeID = resolvedOfficeID
                 if activeOfficeID == nil, let location {
                     if model.report?.location.id == location.id, let reportOffice = model.report?.forecastOfficeID {
@@ -287,7 +351,7 @@ struct ForecasterNotesView: View {
                 }
                 if selectedProduct == .cli {
                     productResponse = try await model.weatherService.latestDailyClimateReport(
-                        for: location ?? model.report?.location,
+                        for: activeLocation,
                         officeID: activeOfficeID
                     )
                 } else {
@@ -316,16 +380,19 @@ struct ForecasterNotesView: View {
     }
 
     private var noProductMessage: String {
+        let place = activeLocation?.name ?? "this location"
+        if selectedProduct.isPointBased {
+            return "No active \(selectedProduct.fullName) is currently available for \(place)."
+        }
         if let officeID = resolvedOfficeID {
             return "No \(selectedProduct.fullName) is currently available from the \(officeID) office."
         }
-        let place = location?.name ?? "this location"
         return "No \(selectedProduct.fullName) is available for \(place)."
     }
 
     @MainActor
     private func explain(product: NWSClient.ProductResponse) async {
-        guard let officeID = resolvedOfficeID else { return }
+        guard let officeID = resolvedOfficeID ?? product.issuingOffice else { return }
         let identity = ForecasterProductIdentity(
             productType: selectedProduct.rawValue,
             officeID: officeID,
