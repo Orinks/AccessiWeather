@@ -494,15 +494,13 @@ export async function runCheck(env: Env, now: number): Promise<void> {
               : wpcEroChange(prev, parseWpcEroRisk(data, now));
       const pending: PendingEventPush[] = (prev?.pending ?? []).filter((p) => p.expiresAt > now);
       if (event) {
-        const seen = new Set(pending.map((p) => `${p.token}|${p.kind}|${p.locationId}`));
+        const byKey = new Map(pending.map((p, idx) => [`${p.token}|${p.kind}|${p.locationId}`, idx]));
         const notified = new Set<string>();
         for (const row of iemRecipients.get(key)?.rows ?? []) {
           if (notified.has(row.token)) continue;
           notified.add(row.token);
           const dedup = `${row.token}|${event.kind}|${row.location_id}`;
-          if (seen.has(dedup)) continue;
-          seen.add(dedup);
-          pending.push({
+          const item: PendingEventPush = {
             token: row.token,
             environment: row.environment,
             locationId: row.location_id,
@@ -511,7 +509,14 @@ export async function runCheck(env: Env, now: number): Promise<void> {
             title: event.title,
             body: event.body(row.name),
             expiresAt: now + 2 * 3600_000,
-          });
+          };
+          const existingIdx = byKey.get(dedup);
+          if (existingIdx !== undefined) {
+            pending[existingIdx] = item;
+          } else {
+            byKey.set(dedup, pending.length);
+            pending.push(item);
+          }
         }
       }
       const nextState: ProductState = pending.length > 0 ? { ...next, pending } : next;
@@ -519,13 +524,15 @@ export async function runCheck(env: Env, now: number): Promise<void> {
     }
   }
 
-  // Drain pending IEM event pushes within the remaining per-run send budget.
+  // Drain pending IEM event pushes within the remaining per-run send budget, skipping opted-out subscriptions.
   const sendCap = Math.min(MAX_SENDS_PER_RUN, Math.max(0, MAX_SUBREQUESTS - subrequests));
-  for (const entry of pendingOffices.values()) {
+  for (const [key, entry] of pendingOffices.entries()) {
     const queue = entry.state.pending;
     if (!queue || queue.length === 0) continue;
+    const subscribed = new Set((iemRecipients.get(key)?.rows ?? []).map((r) => `${r.token}|${r.location_id}`));
     const remaining: PendingEventPush[] = [];
     for (const item of queue) {
+      if (!subscribed.has(`${item.token}|${item.locationId}`)) continue;
       if (pushes.length < sendCap) {
         const current = item;
         pushes.push({
