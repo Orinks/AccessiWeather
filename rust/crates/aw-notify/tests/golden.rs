@@ -293,6 +293,7 @@ fn event_scenarios_match_python() {
                     hwo: hwo.as_ref(),
                     sps: sps.as_deref(),
                     daily_climate: cli.as_ref(),
+                    ..CachedProducts::default()
                 },
                 &active,
                 &mut suppress,

@@ -442,6 +442,10 @@ struct CachedTextProducts {
     hwo: Option<ProductResult>,
     sps: Option<Vec<TextProduct>>,
     daily_climate: Option<TextProduct>,
+    spc_mcd: Option<TextProduct>,
+    wpc_mpd: Option<TextProduct>,
+    spc_outlook: Option<TextProduct>,
+    wpc_ero: Option<TextProduct>,
 }
 
 impl CachedTextProducts {
@@ -450,6 +454,8 @@ impl CachedTextProducts {
             return Self::default();
         };
         let cwa = location.cwa_office.as_deref().filter(|c| !c.is_empty());
+        let lat = location.latitude;
+        let lon = location.longitude;
         Self {
             hwo: cwa.and_then(|c| service.peek("HWO", c)),
             sps: cwa
@@ -458,6 +464,10 @@ impl CachedTextProducts {
             daily_climate: ForecastProductService::daily_climate_station_candidates(location)
                 .iter()
                 .find_map(|station| service.peek_daily_climate_report(station)),
+            spc_mcd: service.peek_iem_spc_mcds(lat, lon),
+            wpc_mpd: service.peek_iem_wpc_mpds(lat, lon),
+            spc_outlook: service.peek_iem_spc_outlook(lat, lon),
+            wpc_ero: service.peek_iem_wpc_outlook(lat, lon),
         }
     }
 
@@ -466,6 +476,10 @@ impl CachedTextProducts {
             hwo: self.hwo.as_ref().and_then(ProductResult::first),
             sps: self.sps.as_deref(),
             daily_climate: self.daily_climate.as_ref(),
+            spc_mcd: self.spc_mcd.as_ref(),
+            wpc_mpd: self.wpc_mpd.as_ref(),
+            spc_outlook: self.spc_outlook.as_ref(),
+            wpc_ero: self.wpc_ero.as_ref(),
         }
     }
 }
@@ -675,6 +689,7 @@ mod tests {
             daily_climate: stations
                 .iter()
                 .find_map(|s| one(&step["cli_cache"][s.as_str().unwrap()])),
+            ..CachedTextProducts::default()
         }
     }
 

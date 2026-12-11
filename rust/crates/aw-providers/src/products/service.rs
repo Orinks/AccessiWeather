@@ -483,6 +483,89 @@ impl ForecastProductService {
         Ok(product)
     }
 
+    /// Cached point-based SPC Day 1 convective outlook, without fetching.
+    pub fn peek_iem_spc_outlook(&self, latitude: f64, longitude: f64) -> Option<TextProduct> {
+        let key = format!("iem_text_product:SPC_OUTLOOK:{latitude}:{longitude}:1:true::Some(3)");
+        match self.cached(&key) {
+            Some(Cached::Product(Some(product))) => Some(product),
+            _ => None,
+        }
+    }
+
+    /// Cached active SPC mesoscale discussions near a point, without fetching.
+    pub fn peek_iem_spc_mcds(&self, latitude: f64, longitude: f64) -> Option<TextProduct> {
+        let key = format!("iem_text_product:SPC_MCD:{latitude}:{longitude}:true:::Some(3)");
+        match self.cached(&key) {
+            Some(Cached::Product(Some(product))) => Some(product),
+            _ => None,
+        }
+    }
+
+    /// Cached point-based WPC Day 1 excessive rainfall outlook, without fetching.
+    pub fn peek_iem_wpc_outlook(&self, latitude: f64, longitude: f64) -> Option<TextProduct> {
+        let key = format!("iem_text_product:WPC_ERO:{latitude}:{longitude}:1:latest:1:Some(3)");
+        match self.cached(&key) {
+            Some(Cached::Product(Some(product))) => Some(product),
+            _ => None,
+        }
+    }
+
+    /// Cached active WPC mesoscale precipitation discussions near a point, without fetching.
+    pub fn peek_iem_wpc_mpds(&self, latitude: f64, longitude: f64) -> Option<TextProduct> {
+        let key = format!("iem_text_product:WPC_MPD:{latitude}:{longitude}:true:::Some(3)");
+        match self.cached(&key) {
+            Some(Cached::Product(Some(product))) => Some(product),
+            _ => None,
+        }
+    }
+
+    /// Warm enabled point-based IEM products (MCD, MPD, SPC Outlook, WPC ERO)
+    /// for a US location in parallel. Disabled products are not fetched.
+    pub fn pre_warm_iem_notifications(
+        &self,
+        location: &Location,
+        spc_mcd: bool,
+        wpc_mpd: bool,
+        spc_outlook: bool,
+        wpc_ero: bool,
+    ) {
+        if !(spc_mcd || wpc_mpd || spc_outlook || wpc_ero) || !is_us_location(location) {
+            return;
+        }
+        let lat = location.latitude;
+        let lon = location.longitude;
+        std::thread::scope(|scope| {
+            if spc_mcd {
+                scope.spawn(|| {
+                    if let Err(err) = self.get_iem_spc_mcds(lat, lon, true, None, None, Some(3)) {
+                        tracing::debug!("Pre-warm SPC MCD for {} failed: {err}", location.name);
+                    }
+                });
+            }
+            if wpc_mpd {
+                scope.spawn(|| {
+                    if let Err(err) = self.get_iem_wpc_mpds(lat, lon, true, None, None, Some(3)) {
+                        tracing::debug!("Pre-warm WPC MPD for {} failed: {err}", location.name);
+                    }
+                });
+            }
+            if spc_outlook {
+                scope.spawn(|| {
+                    if let Err(err) = self.get_iem_spc_outlook(lat, lon, 1, true, None, Some(3)) {
+                        tracing::debug!("Pre-warm SPC outlook for {} failed: {err}", location.name);
+                    }
+                });
+            }
+            if wpc_ero {
+                scope.spawn(|| {
+                    if let Err(err) = self.get_iem_wpc_outlook(lat, lon, 1, None, 1, Some(3)) {
+                        tracing::debug!("Pre-warm WPC ERO for {} failed: {err}", location.name);
+                    }
+                });
+            }
+        });
+    }
+
     /// Warm AFD/HWO/SPS/SRF and the daily climate report for a saved
     /// location in parallel. Non-US locations and locations without an office
     /// are skipped; every failure is isolated and ignored.

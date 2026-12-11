@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { decryptText, encryptText } from "../src/crypto";
-import { discussionChange, hwoChange, minutelyChange, parsePirate, spsBody, spsChange } from "../src/events";
+import {
+  discussionChange,
+  hwoChange,
+  mcdChange,
+  minutelyChange,
+  mpdChange,
+  parseActiveMcds,
+  parseActiveMpds,
+  parsePirate,
+  parseSpcOutlookRisk,
+  parseWpcEroRisk,
+  spcOutlookChange,
+  spsBody,
+  spsChange,
+  wpcEroChange,
+} from "../src/events";
 import { validateRegistration } from "../src/register";
 
 const AFD = (changed: string) => `AREA FORECAST DISCUSSION\n\n.WHAT HAS CHANGED...\n${changed}\n\n&&\n`;
@@ -74,8 +89,83 @@ describe("keys", () => {
   });
 
   it("accepts event switches and rejects odd keys", () => {
-    const body = { token: "a".repeat(64), environment: "sandbox", enabled: true, locations: [], events: { hwo: true, sps: false, precip_start: true }, pirateWeatherKey: "abc" };
-    expect(validateRegistration(body)).toMatchObject({ events: ["hwo", "precip_start"], pirateWeatherKey: "abc" });
+    const body = {
+      token: "a".repeat(64),
+      environment: "sandbox",
+      enabled: true,
+      locations: [],
+      events: { hwo: true, sps: false, spc_mcd: true, wpc_mpd: true, spc_outlook: true, wpc_ero: false, precip_start: true },
+      pirateWeatherKey: "abc",
+    };
+    expect(validateRegistration(body)).toMatchObject({
+      events: ["hwo", "spc_mcd", "wpc_mpd", "spc_outlook", "precip_start"],
+      pirateWeatherKey: "abc",
+    });
     expect(validateRegistration({ ...body, pirateWeatherKey: "a/b" })).toBe("invalid Pirate Weather key");
+  });
+});
+
+describe("IEM mesoscale discussions and outlook upgrades", () => {
+  const now = Date.parse("2026-05-10T20:00:00Z");
+
+  it("baselines and announces new active SPC MCDs and WPC MPDs", () => {
+    const mcdJson = {
+      mcds: [
+        { product_num: 412, product_id: "mcd-412", utc_issue: "2026-05-10T19:00:00Z", utc_expire: "2026-05-10T22:00:00Z", concerning: "Severe potential...Watch likely", watch_confidence: "80%" },
+        { product_num: 400, product_id: "mcd-400", utc_issue: "2026-05-10T14:00:00Z", utc_expire: "2026-05-10T18:00:00Z", concerning: "Expired" },
+      ],
+    };
+    const active = parseActiveMcds(mcdJson, now);
+    expect(active.map((m) => m.id)).toEqual(["mcd-412"]);
+
+    const base = mcdChange(null, []);
+    expect(base.event).toBeNull();
+    const issued = mcdChange(base.next, active);
+    expect(issued.event?.kind).toBe("spc_mcd");
+    expect(issued.event?.title).toBe("SPC Mesoscale Discussion #412");
+    expect(issued.event?.body("Norman")).toBe("Concerning: Severe potential...Watch likely. Watch probability: 80% for Norman.");
+    expect(mcdChange(issued.next, active).event).toBeNull();
+
+    const mpdJson = {
+      mpds: [
+        { product_num: 199, product_id: "mpd-199", utc_issue: "2026-05-10T19:30:00Z", utc_expire: "2026-05-11T00:30:00Z", concerning: "Heavy rainfall...Flash flooding possible" },
+      ],
+    };
+    const activeMpd = parseActiveMpds(mpdJson, now);
+    const mpdBase = mpdChange(null, []);
+    expect(mpdBase.event).toBeNull();
+    const mpdIssued = mpdChange(mpdBase.next, activeMpd);
+    expect(mpdIssued.event?.kind).toBe("wpc_mpd");
+    expect(mpdIssued.event?.title).toBe("WPC Mesoscale Precipitation Discussion #199");
+    expect(mpdIssued.event?.body("Austin")).toBe("Concerning: Heavy rainfall...Flash flooding possible for Austin.");
+  });
+
+  it("notifies only on SPC Convective Outlook and WPC ERO upgrades", () => {
+    const tstm = parseSpcOutlookRisk({ outlooks: [{ category: "CATEGORICAL", threshold: "TSTM", utc_expire: "2026-05-11T12:00:00Z" }] }, now);
+    const slgt = parseSpcOutlookRisk({ outlooks: [{ category: "CATEGORICAL", threshold: "SLGT", utc_expire: "2026-05-11T12:00:00Z" }] }, now);
+    const none = parseSpcOutlookRisk({ outlooks: [] }, now);
+
+    const base = spcOutlookChange(null, none);
+    expect(base.event).toBeNull();
+    // Upgrading to General Thunderstorms (TSTM) does not notify.
+    const toTstm = spcOutlookChange(base.next, tstm);
+    expect(toTstm.event).toBeNull();
+    // Upgrading from TSTM to SLGT notifies.
+    const toSlgt = spcOutlookChange(toTstm.next, slgt);
+    expect(toSlgt.event?.kind).toBe("spc_outlook_upgrade");
+    expect(toSlgt.event?.title).toBe("SPC Outlook Upgraded to Slight Risk");
+    expect(toSlgt.event?.body("Norman")).toBe("Day 1 Convective Outlook for Norman upgraded from General Thunderstorms to Slight Risk (level 2 of 5).");
+    // Same level or downgrade does not notify.
+    expect(spcOutlookChange(toSlgt.next, slgt).event).toBeNull();
+    expect(spcOutlookChange(toSlgt.next, tstm).event).toBeNull();
+
+    const mrglEro = parseWpcEroRisk({ outlooks: [{ threshold: "MRGL", utc_issue: "2026-05-10T12:00:00Z", utc_expire: "2026-05-11T12:00:00Z" }] }, now);
+    const mdtEro = parseWpcEroRisk({ outlooks: [{ threshold: "MDT", utc_issue: "2026-05-10T12:00:00Z", utc_expire: "2026-05-11T12:00:00Z" }] }, now);
+    const eroBase = wpcEroChange(null, mrglEro);
+    expect(eroBase.event).toBeNull();
+    const eroUp = wpcEroChange(eroBase.next, mdtEro);
+    expect(eroUp.event?.kind).toBe("wpc_ero_upgrade");
+    expect(eroUp.event?.title).toBe("Excessive Rainfall Outlook Upgraded to Moderate Risk");
+    expect(eroUp.event?.body("Austin")).toBe("WPC Day 1 Excessive Rainfall Outlook for Austin upgraded from Marginal Risk to Moderate Risk (level 3 of 4).");
   });
 });

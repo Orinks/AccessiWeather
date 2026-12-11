@@ -1,8 +1,24 @@
 import { buildPayload, chunk, contentHash, isActive, sha256Hex, wants, type NwsAlert } from "./alerts";
 import { isDeadToken, isProviderTokenError, sendPush, signProviderToken, type ApnsEnv } from "./apns";
 import { decryptText, encryptText } from "./crypto";
-import { discussionChange, hwoChange, minutelyChange, spsChange, spsEvent, type EventPush, type ProductState } from "./events";
-import { activeAlerts, pirateForecast, pointInfo, productList, productText } from "./nws";
+import {
+  discussionChange,
+  hwoChange,
+  mcdChange,
+  minutelyChange,
+  mpdChange,
+  parseActiveMcds,
+  parseActiveMpds,
+  parseSpcOutlookRisk,
+  parseWpcEroRisk,
+  spcOutlookChange,
+  spsChange,
+  spsEvent,
+  wpcEroChange,
+  type EventPush,
+  type ProductState,
+} from "./events";
+import { activeAlerts, iemSpcMcds, iemSpcOutlook, iemWpcMpds, iemWpcOutlook, pirateForecast, pointInfo, productList, productText } from "./nws";
 import { ARRIVAL_BASELINE, planNotifications, type LocationRow, type PlannedSend, type SentRow } from "./plan";
 import { round4, validateRegistration } from "./register";
 
@@ -39,10 +55,18 @@ const MAX_PIRATE_REQUESTS = 8;
 const PRODUCT_INTERVAL_MIN = 5;
 const MAX_PRODUCT_LISTS = 6;
 const MAX_PRODUCT_TEXTS = 3;
+const IEM_INTERVAL_MIN = 10;
+const MAX_IEM_REQUESTS = 6;
 const MAX_SENDS_PER_RUN = 20;
 const PROVIDER_TOKEN_TTL_MS = 45 * 60_000;
 const SENT_RETENTION_MS = 7 * 86_400_000;
 const PRODUCT_EVENTS: { [type: string]: string } = { AFD: "discussion", HWO: "hwo", SPS: "sps" };
+const IEM_EVENTS: { [type: string]: string } = {
+  SPC_MCD: "spc_mcd",
+  WPC_MPD: "wpc_mpd",
+  SPC_OUTLOOK: "spc_outlook",
+  WPC_ERO: "wpc_ero",
+};
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -181,10 +205,18 @@ const wantsRain = (row: Row) => hasEvent(row, "precip_start") || hasEvent(row, "
 
 export function eventSoundName(kind: string): string {
   switch (kind) {
-    case "discussion_update": return "aw-discussion.caf";
-    case "hwo_update": return "aw-severe-risk.caf";
-    case "sps_issued": return "aw-alert.caf";
-    default: return "aw-notify.caf";
+    case "discussion_update":
+    case "spc_mcd":
+    case "wpc_mpd":
+      return "aw-discussion.caf";
+    case "hwo_update":
+    case "spc_outlook_upgrade":
+    case "wpc_ero_upgrade":
+      return "aw-severe-risk.caf";
+    case "sps_issued":
+      return "aw-alert.caf";
+    default:
+      return "aw-notify.caf";
   }
 }
 
@@ -196,6 +228,7 @@ export function eventPayload(event: EventPush, location: { id: string; name: str
       "thread-id": location.id,
     },
     locationID: location.id,
+    eventKind: event.kind,
   };
 }
 
@@ -326,9 +359,27 @@ export async function runCheck(env: Env, now: number): Promise<void> {
     }
   }
   const duePairs = [...recipients.keys()].filter((key) => bucket(key, PRODUCT_INTERVAL_MIN) === minute % PRODUCT_INTERVAL_MIN).slice(0, MAX_PRODUCT_LISTS);
-  if (duePairs.length > 0) {
+  const iemRecipients = new Map<string, { lat: number; lon: number; rows: Row[] }>();
+  for (const row of rows) {
+    if (!row.zones) continue;
+    const pt = `pt:${row.latitude.toFixed(4)},${row.longitude.toFixed(4)}`;
+    for (const [type, name] of Object.entries(IEM_EVENTS)) {
+      if (!hasEvent(row, name)) continue;
+      const key = `${pt}|${type}`;
+      const existing = iemRecipients.get(key);
+      if (existing) existing.rows.push(row);
+      else iemRecipients.set(key, { lat: row.latitude, lon: row.longitude, rows: [row] });
+    }
+  }
+  const dueIemPairs = [...iemRecipients.keys()]
+    .filter((key) => bucket(key, IEM_INTERVAL_MIN) === minute % IEM_INTERVAL_MIN)
+    .slice(0, MAX_IEM_REQUESTS);
+  let states: Map<string, ProductState> | null = null;
+  if (duePairs.length > 0 || dueIemPairs.length > 0) {
     const { results: stateRows } = await db.prepare("SELECT office, product, state FROM offices").all<{ office: string; product: string; state: string }>();
-    const states = new Map(stateRows.map((r) => [`${r.office}|${r.product}`, JSON.parse(r.state) as ProductState]));
+    states = new Map(stateRows.map((r) => [`${r.office}|${r.product}`, JSON.parse(r.state) as ProductState]));
+  }
+  if (duePairs.length > 0 && states) {
     let texts = 0;
     const text = async (id: string) => {
       if (texts >= MAX_PRODUCT_TEXTS) return null;
@@ -378,6 +429,52 @@ export async function runCheck(env: Env, now: number): Promise<void> {
         if (notified.has(row.token)) continue;
         const covered = type === "SPS" && spsCoveredByAlert(row, byZone);
         if (covered) continue;
+        notified.add(row.token);
+        queueEvent(row, event);
+      }
+    }
+  }
+
+  // Point-based SPC MCD, WPC MPD, SPC Day 1 Convective Outlook, and WPC Day 1 ERO via IEM, every 10 minutes.
+  if (dueIemPairs.length > 0 && states) {
+    const fetched = await Promise.allSettled(
+      dueIemPairs.map(async (key) => {
+        const [pointKey, type] = key.split("|");
+        const entry = iemRecipients.get(key)!;
+        const data =
+          type === "SPC_MCD"
+            ? await iemSpcMcds(env.NWS_USER_AGENT, entry.lat, entry.lon)
+            : type === "WPC_MPD"
+              ? await iemWpcMpds(env.NWS_USER_AGENT, entry.lat, entry.lon)
+              : type === "SPC_OUTLOOK"
+                ? await iemSpcOutlook(env.NWS_USER_AGENT, entry.lat, entry.lon)
+                : await iemWpcOutlook(env.NWS_USER_AGENT, entry.lat, entry.lon);
+        return { key, pointKey, type, data };
+      }),
+    );
+    for (const result of fetched) {
+      if (result.status === "rejected") {
+        console.error("IEM product failed", String(result.reason));
+        continue;
+      }
+      const { key, pointKey, type, data } = result.value;
+      const prev = states.get(key) ?? null;
+      const { next, event } =
+        type === "SPC_MCD"
+          ? mcdChange(prev, parseActiveMcds(data, now))
+          : type === "WPC_MPD"
+            ? mpdChange(prev, parseActiveMpds(data, now))
+            : type === "SPC_OUTLOOK"
+              ? spcOutlookChange(prev, parseSpcOutlookRisk(data, now))
+              : wpcEroChange(prev, parseWpcEroRisk(data, now));
+      writes.push(
+        db.prepare("INSERT INTO offices (office, product, state, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(office, product) DO UPDATE SET state = ?3, updated_at = ?4")
+          .bind(pointKey, type, JSON.stringify(next), now),
+      );
+      if (!event) continue;
+      const notified = new Set<string>();
+      for (const row of iemRecipients.get(key)?.rows ?? []) {
+        if (notified.has(row.token)) continue;
         notified.add(row.token);
         queueEvent(row, event);
       }

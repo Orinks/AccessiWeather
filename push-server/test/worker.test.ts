@@ -189,7 +189,11 @@ describe("sound pack push payloads", () => {
 
   it("maps event push kinds to canonical iOS sound pack filenames", () => {
     expect(eventSoundName("discussion_update")).toBe("aw-discussion.caf");
+    expect(eventSoundName("spc_mcd")).toBe("aw-discussion.caf");
+    expect(eventSoundName("wpc_mpd")).toBe("aw-discussion.caf");
     expect(eventSoundName("hwo_update")).toBe("aw-severe-risk.caf");
+    expect(eventSoundName("spc_outlook_upgrade")).toBe("aw-severe-risk.caf");
+    expect(eventSoundName("wpc_ero_upgrade")).toBe("aw-severe-risk.caf");
     expect(eventSoundName("sps_issued")).toBe("aw-alert.caf");
     expect(eventSoundName("minutely_precipitation_start")).toBe("aw-notify.caf");
     expect(eventSoundName("minutely_precipitation_stop")).toBe("aw-notify.caf");
@@ -197,7 +201,8 @@ describe("sound pack push payloads", () => {
     const afd = eventPayload(
       { kind: "discussion_update", title: "Forecast Discussion Updated", body: () => "Updated" },
       { id: "L1", name: "Home" },
-    ) as { aps: { sound: string } };
+    ) as { aps: { sound: string }; eventKind: string };
     expect(afd.aps.sound).toBe("aw-discussion.caf");
+    expect(afd.eventKind).toBe("discussion_update");
   });
 });

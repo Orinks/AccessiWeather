@@ -24,6 +24,10 @@ final class PushRegistrationTests: XCTestCase {
         let sent = try XCTUnwrap(body["events"] as? [String: Bool])
         XCTAssertEqual(sent["discussion"], true)
         XCTAssertEqual(sent["hwo"], false)
+        XCTAssertEqual(sent["spc_mcd"], false)
+        XCTAssertEqual(sent["wpc_mpd"], false)
+        XCTAssertEqual(sent["spc_outlook"], false)
+        XCTAssertEqual(sent["wpc_ero"], false)
         XCTAssertEqual(sent["precip_start"], true)
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: body))
     }

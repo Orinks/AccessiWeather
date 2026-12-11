@@ -165,8 +165,9 @@ extension AppModel {
         guard !PushRegistration.shared.isActive else { return }
         let wanted = settings.eventNotificationSettings
         let wantsProducts = wanted.discussionUpdates || wanted.hazardousWeatherOutlook || wanted.specialWeatherStatements
+        let wantsPointProducts = wanted.spcMcd || wanted.wpcMpd || wanted.spcOutlookUpgrade || wanted.wpcEroUpgrade
         let wantsMinutely = wanted.precipitationStart || wanted.precipitationStop
-        guard wantsProducts || wantsMinutely, await notificationsAuthorized() else { return }
+        guard wantsProducts || wantsPointProducts || wantsMinutely, await notificationsAuthorized() else { return }
         let service = weatherService
         var state = notificationState.events[location.id] ?? NotificationEventState()
         var events: [NotificationEvent] = []
@@ -206,6 +207,30 @@ extension AppModel {
                 ) {
                     events.append(event)
                 }
+            }
+        }
+
+        if wantsPointProducts, location.isInUnitedStates {
+            let iem = IEMClient()
+            if wanted.spcMcd,
+               let summary = try? await iem.spcMCDs(latitude: location.latitude, longitude: location.longitude),
+               let event = state.checkSPCMCD(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+            if wanted.wpcMpd,
+               let summary = try? await iem.wpcMPDs(latitude: location.latitude, longitude: location.longitude),
+               let event = state.checkWPCMPD(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+            if wanted.spcOutlookUpgrade,
+               let summary = try? await iem.spcOutlook(latitude: location.latitude, longitude: location.longitude, day: 1),
+               let event = state.checkSPCOutlookUpgrade(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+            if wanted.wpcEroUpgrade,
+               let summary = try? await iem.wpcOutlook(latitude: location.latitude, longitude: location.longitude, day: 1),
+               let event = state.checkWPCEROUpgrade(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
             }
         }
 

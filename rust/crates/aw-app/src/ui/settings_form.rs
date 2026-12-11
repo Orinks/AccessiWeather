@@ -390,6 +390,10 @@ pub(crate) struct SettingsForm {
     pub notify_daily_climate_report_update: bool,
     pub notify_hwo_update: bool,
     pub notify_sps_issued: bool,
+    pub notify_spc_mcd: bool,
+    pub notify_wpc_mpd: bool,
+    pub notify_spc_outlook_upgrade: bool,
+    pub notify_wpc_ero_upgrade: bool,
     pub notify_severe_risk_change: bool,
     pub notify_minutely_precipitation_start: bool,
     pub notify_minutely_precipitation_stop: bool,
@@ -551,6 +555,10 @@ impl SettingsForm {
         self.notify_daily_climate_report_update = s.notify_daily_climate_report_update;
         self.notify_hwo_update = s.notify_hwo_update;
         self.notify_sps_issued = s.notify_sps_issued;
+        self.notify_spc_mcd = s.notify_spc_mcd;
+        self.notify_wpc_mpd = s.notify_wpc_mpd;
+        self.notify_spc_outlook_upgrade = s.notify_spc_outlook_upgrade;
+        self.notify_wpc_ero_upgrade = s.notify_wpc_ero_upgrade;
         self.notify_severe_risk_change = s.notify_severe_risk_change;
         self.notify_minutely_precipitation_start = s.notify_minutely_precipitation_start;
         self.notify_minutely_precipitation_stop = s.notify_minutely_precipitation_stop;
@@ -873,6 +881,10 @@ impl SettingsForm {
                 "notify_daily_climate_report_update": self.notify_daily_climate_report_update,
                 "notify_hwo_update": self.notify_hwo_update,
                 "notify_sps_issued": self.notify_sps_issued,
+                "notify_spc_mcd": self.notify_spc_mcd,
+                "notify_wpc_mpd": self.notify_wpc_mpd,
+                "notify_spc_outlook_upgrade": self.notify_spc_outlook_upgrade,
+                "notify_wpc_ero_upgrade": self.notify_wpc_ero_upgrade,
                 "notify_severe_risk_change": self.notify_severe_risk_change,
                 "notify_minutely_precipitation_start": self.notify_minutely_precipitation_start,
                 "notify_minutely_precipitation_stop": self.notify_minutely_precipitation_stop,

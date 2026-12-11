@@ -85,6 +85,28 @@ final class NotificationRouterTests: XCTestCase {
             sps,
             .forecasterProduct(ForecasterProductOpenRequest(product: .sps, locationID: locationID))
         )
+
+        for (kind, expected) in [
+            ("spc_mcd", ForecasterProduct.spcMCD),
+            ("wpc_mpd", ForecasterProduct.wpcMPD),
+            ("spc_outlook_upgrade", ForecasterProduct.spcOutlook),
+            ("wpc_ero_upgrade", ForecasterProduct.wpcERO),
+        ] {
+            let route = NotificationRouter.parseRoute(
+                actionIdentifier: UNNotificationDefaultActionIdentifier,
+                identifier: "\(kind)-\(locationID.uuidString)",
+                userInfo: [
+                    NotificationRouter.locationIDKey: locationID.uuidString,
+                    NotificationRouter.eventKindKey: kind,
+                ],
+                title: "Event",
+                threadIdentifier: locationID.uuidString
+            )
+            XCTAssertEqual(
+                route,
+                .forecasterProduct(ForecasterProductOpenRequest(product: expected, locationID: locationID))
+            )
+        }
     }
 
     func testParseRouteIgnoresDismissAction() {

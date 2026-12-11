@@ -61,6 +61,14 @@ pub struct CachedProducts<'a> {
     /// The first cached `iem_text_product:CLI:{station}:latest` among the
     /// location's daily-climate station candidates.
     pub daily_climate: Option<&'a TextProduct>,
+    /// Cached active SPC Mesoscale Discussions for the location.
+    pub spc_mcd: Option<&'a TextProduct>,
+    /// Cached active WPC Mesoscale Precipitation Discussions for the location.
+    pub wpc_mpd: Option<&'a TextProduct>,
+    /// Cached Day 1 SPC Convective Outlook for the location.
+    pub spc_outlook: Option<&'a TextProduct>,
+    /// Cached Day 1 WPC Excessive Rainfall Outlook for the location.
+    pub wpc_ero: Option<&'a TextProduct>,
 }
 
 /// What `process_notification_events` produced, in Python's order.
@@ -157,7 +165,11 @@ pub fn process_notification_events(
         || settings.notify_precipitation_likelihood
         || settings.notify_hwo_update
         || settings.notify_sps_issued
-        || settings.notify_daily_climate_report_update;
+        || settings.notify_daily_climate_report_update
+        || settings.notify_spc_mcd
+        || settings.notify_wpc_mpd
+        || settings.notify_spc_outlook_upgrade
+        || settings.notify_wpc_ero_upgrade;
     if !any_enabled {
         return out;
     }
@@ -223,6 +235,25 @@ pub fn process_notification_events(
                     ActivationRequest::generic_fallback(),
                 );
             }
+        }
+    }
+    for event in [
+        manager.check_spc_mcd(location, products.spc_mcd, settings, now_utc),
+        manager.check_wpc_mpd(location, products.wpc_mpd, settings, now_utc),
+        manager.check_spc_outlook_upgrade(location, products.spc_outlook, settings, now_utc),
+        manager.check_wpc_ero_upgrade(location, products.wpc_ero, settings, now_utc),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !suppress {
+            out.push(
+                &event.title,
+                &event.message,
+                &event.sound_event,
+                settings.sound_enabled,
+                ActivationRequest::generic_fallback(),
+            );
         }
     }
     if suppress {

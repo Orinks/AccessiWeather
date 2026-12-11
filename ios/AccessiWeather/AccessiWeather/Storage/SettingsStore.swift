@@ -55,6 +55,10 @@ final class SettingsStore: ObservableObject {
         notifyDiscussionUpdates = defaults.bool(forKey: "notifyDiscussionUpdates")
         notifyHazardousWeatherOutlook = defaults.bool(forKey: "notifyHazardousWeatherOutlook")
         notifySpecialWeatherStatements = defaults.bool(forKey: "notifySpecialWeatherStatements")
+        notifySpcMcd = defaults.bool(forKey: "notifySpcMcd")
+        notifyWpcMpd = defaults.bool(forKey: "notifyWpcMpd")
+        notifySpcOutlookUpgrade = defaults.bool(forKey: "notifySpcOutlookUpgrade")
+        notifyWpcEroUpgrade = defaults.bool(forKey: "notifyWpcEroUpgrade")
         notifyPrecipitationStart = defaults.bool(forKey: "notifyPrecipitationStart")
         notifyPrecipitationStop = defaults.bool(forKey: "notifyPrecipitationStop")
         radioAutoTuneEnabled = defaults.bool(forKey: "radioAutoTuneEnabled")
@@ -95,6 +99,10 @@ final class SettingsStore: ObservableObject {
     @Published var notifyDiscussionUpdates: Bool { didSet { defaults.set(notifyDiscussionUpdates, forKey: "notifyDiscussionUpdates") } }
     @Published var notifyHazardousWeatherOutlook: Bool { didSet { defaults.set(notifyHazardousWeatherOutlook, forKey: "notifyHazardousWeatherOutlook") } }
     @Published var notifySpecialWeatherStatements: Bool { didSet { defaults.set(notifySpecialWeatherStatements, forKey: "notifySpecialWeatherStatements") } }
+    @Published var notifySpcMcd: Bool { didSet { defaults.set(notifySpcMcd, forKey: "notifySpcMcd") } }
+    @Published var notifyWpcMpd: Bool { didSet { defaults.set(notifyWpcMpd, forKey: "notifyWpcMpd") } }
+    @Published var notifySpcOutlookUpgrade: Bool { didSet { defaults.set(notifySpcOutlookUpgrade, forKey: "notifySpcOutlookUpgrade") } }
+    @Published var notifyWpcEroUpgrade: Bool { didSet { defaults.set(notifyWpcEroUpgrade, forKey: "notifyWpcEroUpgrade") } }
     @Published var notifyPrecipitationStart: Bool { didSet { defaults.set(notifyPrecipitationStart, forKey: "notifyPrecipitationStart") } }
     @Published var notifyPrecipitationStop: Bool { didSet { defaults.set(notifyPrecipitationStop, forKey: "notifyPrecipitationStop") } }
     @Published var radioAutoTuneEnabled: Bool { didSet { defaults.set(radioAutoTuneEnabled, forKey: "radioAutoTuneEnabled") } }
@@ -153,6 +161,10 @@ final class SettingsStore: ObservableObject {
             discussionUpdates: notifyDiscussionUpdates,
             hazardousWeatherOutlook: notifyHazardousWeatherOutlook,
             specialWeatherStatements: notifySpecialWeatherStatements,
+            spcMcd: notifySpcMcd,
+            wpcMpd: notifyWpcMpd,
+            spcOutlookUpgrade: notifySpcOutlookUpgrade,
+            wpcEroUpgrade: notifyWpcEroUpgrade,
             precipitationStart: notifyPrecipitationStart,
             precipitationStop: notifyPrecipitationStop
         )
@@ -160,7 +172,9 @@ final class SettingsStore: ObservableObject {
 
     var anyNotificationsEnabled: Bool {
         alertNotificationsEnabled || notifyDiscussionUpdates || notifyHazardousWeatherOutlook
-            || notifySpecialWeatherStatements || notifyPrecipitationStart || notifyPrecipitationStop
+            || notifySpecialWeatherStatements || notifySpcMcd || notifyWpcMpd
+            || notifySpcOutlookUpgrade || notifyWpcEroUpgrade
+            || notifyPrecipitationStart || notifyPrecipitationStop
     }
 
     var pushSeverities: [String] {

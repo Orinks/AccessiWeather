@@ -81,8 +81,8 @@ enum SoundEvent: String, CaseIterable, Identifiable {
 
     static func forNotificationEventKind(_ kind: String) -> SoundEvent {
         switch kind {
-        case "discussion_update": return .discussionUpdate
-        case "hwo_update": return .severeRisk
+        case "discussion_update", "spc_mcd", "wpc_mpd": return .discussionUpdate
+        case "hwo_update", "spc_outlook_upgrade", "wpc_ero_upgrade": return .severeRisk
         case "sps_issued": return .alert
         case "minutely_precipitation_start", "minutely_precipitation_stop": return .notify
         default: return .notify

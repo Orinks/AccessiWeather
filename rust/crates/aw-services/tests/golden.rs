@@ -378,6 +378,14 @@ fn settings_and_locations_export_documents() {
         exported.remove("air_quality_alert_threshold_european"),
         Some(json!("poor"))
     );
+    for key in [
+        "notify_spc_mcd",
+        "notify_wpc_mpd",
+        "notify_spc_outlook_upgrade",
+        "notify_wpc_ero_upgrade",
+    ] {
+        assert_eq!(exported.remove(key), Some(json!(false)));
+    }
     // API keys, the Rust-only OpenAQ one included, never leave the keyring.
     assert!(!exported.contains_key("openaq_api_key"));
     let mut with_key = config.clone();

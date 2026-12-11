@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS devices (
   environment TEXT NOT NULL,
   severities TEXT NOT NULL,
   notify_unknown INTEGER NOT NULL DEFAULT 0,
-  -- comma-separated: discussion, hwo, sps, precip_start, precip_stop
+  -- comma-separated: discussion, hwo, sps, spc_mcd, wpc_mpd, spc_outlook, wpc_ero, precip_start, precip_stop
   events TEXT NOT NULL DEFAULT '',
   -- the user's own Pirate Weather key, AES-GCM encrypted with KEY_ENCRYPTION_KEY
   pw_key TEXT,
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS meta (
   updated_at INTEGER NOT NULL
 );
 
--- Last seen AFD/HWO/SPS per forecast office (JSON ProductState).
+-- Last seen AFD/HWO/SPS per forecast office, and IEM point products keyed as office = 'pt:<lat>,<lon>'.
 CREATE TABLE IF NOT EXISTS offices (
   office TEXT NOT NULL,
   product TEXT NOT NULL,

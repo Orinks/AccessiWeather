@@ -236,6 +236,10 @@ pub(crate) struct Controls {
     pub notify_daily_climate_report_update: CheckBox,
     pub notify_hwo_update: CheckBox,
     pub notify_sps_issued: CheckBox,
+    pub notify_spc_mcd: CheckBox,
+    pub notify_wpc_mpd: CheckBox,
+    pub notify_spc_outlook_upgrade: CheckBox,
+    pub notify_wpc_ero_upgrade: CheckBox,
     pub notify_severe_risk_change: CheckBox,
     pub notify_minutely_precipitation_start: CheckBox,
     pub notify_minutely_precipitation_stop: CheckBox,
@@ -577,6 +581,10 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         event_check("Notify when a Daily Climate Report changes (NWS US only)");
     let notify_hwo_update = event_check("Notify on Hazardous Weather Outlook updates");
     let notify_sps_issued = event_check("Notify on Special Weather Statement (informational)");
+    let notify_spc_mcd = event_check("Notify on SPC Mesoscale Discussions (MCD)");
+    let notify_wpc_mpd = event_check("Notify on WPC Mesoscale Precipitation Discussions (MPD)");
+    let notify_spc_outlook_upgrade = event_check("Notify on SPC Convective Outlook upgrades");
+    let notify_wpc_ero_upgrade = event_check("Notify on WPC Excessive Rainfall Outlook upgrades");
     let notify_severe_risk_change = event_check("Notify when severe weather risk changes");
     let notify_minutely_precipitation_start =
         event_check("Notify when precipitation is expected to start soon (Pirate Weather)");
@@ -1017,6 +1025,10 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         notify_daily_climate_report_update,
         notify_hwo_update,
         notify_sps_issued,
+        notify_spc_mcd,
+        notify_wpc_mpd,
+        notify_spc_outlook_upgrade,
+        notify_wpc_ero_upgrade,
         notify_severe_risk_change,
         notify_minutely_precipitation_start,
         notify_minutely_precipitation_stop,
@@ -1202,6 +1214,10 @@ impl Controls {
             (&self.notify_daily_climate_report_update, "Notify when a Daily Climate Report changes"),
             (&self.notify_hwo_update, "Notify on Hazardous Weather Outlook updates"),
             (&self.notify_sps_issued, "Notify on Special Weather Statement (informational)"),
+            (&self.notify_spc_mcd, "Notify on SPC Mesoscale Discussions (MCD)"),
+            (&self.notify_wpc_mpd, "Notify on WPC Mesoscale Precipitation Discussions (MPD)"),
+            (&self.notify_spc_outlook_upgrade, "Notify on SPC Convective Outlook upgrades"),
+            (&self.notify_wpc_ero_upgrade, "Notify on WPC Excessive Rainfall Outlook upgrades"),
             (&self.notify_severe_risk_change, "Notify when severe weather risk changes"),
             (&self.notify_minutely_precipitation_start, "Notify when precipitation is expected to start soon"),
             (&self.notify_minutely_precipitation_stop, "Notify when precipitation is expected to stop soon"),
@@ -1327,6 +1343,12 @@ impl Controls {
             .set_value(f.notify_daily_climate_report_update);
         self.notify_hwo_update.set_value(f.notify_hwo_update);
         self.notify_sps_issued.set_value(f.notify_sps_issued);
+        self.notify_spc_mcd.set_value(f.notify_spc_mcd);
+        self.notify_wpc_mpd.set_value(f.notify_wpc_mpd);
+        self.notify_spc_outlook_upgrade
+            .set_value(f.notify_spc_outlook_upgrade);
+        self.notify_wpc_ero_upgrade
+            .set_value(f.notify_wpc_ero_upgrade);
         self.notify_severe_risk_change
             .set_value(f.notify_severe_risk_change);
         self.notify_minutely_precipitation_start
@@ -1433,6 +1455,10 @@ impl Controls {
         f.notify_daily_climate_report_update = self.notify_daily_climate_report_update.is_checked();
         f.notify_hwo_update = self.notify_hwo_update.is_checked();
         f.notify_sps_issued = self.notify_sps_issued.is_checked();
+        f.notify_spc_mcd = self.notify_spc_mcd.is_checked();
+        f.notify_wpc_mpd = self.notify_wpc_mpd.is_checked();
+        f.notify_spc_outlook_upgrade = self.notify_spc_outlook_upgrade.is_checked();
+        f.notify_wpc_ero_upgrade = self.notify_wpc_ero_upgrade.is_checked();
         f.notify_severe_risk_change = self.notify_severe_risk_change.is_checked();
         f.notify_minutely_precipitation_start =
             self.notify_minutely_precipitation_start.is_checked();

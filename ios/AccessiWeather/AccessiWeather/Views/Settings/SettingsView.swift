@@ -146,6 +146,10 @@ struct SettingsView: View {
             Toggle("Area Forecast Discussion updates", isOn: notificationToggle($settings.notifyDiscussionUpdates))
             Toggle("Hazardous Weather Outlook updates", isOn: notificationToggle($settings.notifyHazardousWeatherOutlook))
             Toggle("New Special Weather Statements", isOn: notificationToggle($settings.notifySpecialWeatherStatements))
+            Toggle("SPC Mesoscale Discussions (MCD)", isOn: notificationToggle($settings.notifySpcMcd))
+            Toggle("WPC Mesoscale Precipitation Discussions (MPD)", isOn: notificationToggle($settings.notifyWpcMpd))
+            Toggle("SPC Convective Outlook upgrades", isOn: notificationToggle($settings.notifySpcOutlookUpgrade))
+            Toggle("WPC Excessive Rainfall Outlook upgrades", isOn: notificationToggle($settings.notifyWpcEroUpgrade))
             Toggle("Precipitation starting soon", isOn: notificationToggle($settings.notifyPrecipitationStart))
             Toggle("Precipitation stopping soon", isOn: notificationToggle($settings.notifyPrecipitationStop))
         } header: {

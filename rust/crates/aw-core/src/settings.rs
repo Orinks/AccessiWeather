@@ -174,6 +174,14 @@ pub struct AppSettings {
     #[serde(default = "d_true")]
     pub notify_sps_issued: bool,
     #[serde(default)]
+    pub notify_spc_mcd: bool,
+    #[serde(default)]
+    pub notify_wpc_mpd: bool,
+    #[serde(default)]
+    pub notify_spc_outlook_upgrade: bool,
+    #[serde(default)]
+    pub notify_wpc_ero_upgrade: bool,
+    #[serde(default)]
     pub notify_severe_risk_change: bool,
     #[serde(default = "d_true")]
     pub notify_minutely_precipitation_start: bool,

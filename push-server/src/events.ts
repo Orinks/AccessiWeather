@@ -11,6 +11,21 @@ export interface ProductState {
   text?: string | null;
   ids?: string[] | null;
   lastNotified?: number | null;
+  rank?: number | null;
+  threshold?: string | null;
+}
+
+export interface MesoscaleDiscussion {
+  id: string;
+  number: string | null;
+  concerning: string | null;
+  watchProbability: string | null;
+}
+
+export interface OutlookRisk {
+  rank: number;
+  threshold: string | null;
+  label: string;
 }
 
 export interface EventPush {
@@ -127,6 +142,239 @@ export const spsEvent = (text: string): EventPush => ({
   title: "Special Weather Statement",
   body: () => spsBody(text),
 });
+
+function parseIsoMs(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const ms = Date.parse(value.trim());
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function firstString(obj: Record<string, any>, keys: string[]): string | null {
+  for (const key of keys) {
+    const v = obj[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+    if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  }
+  return null;
+}
+
+function rawItems(json: unknown, keys: string[]): Record<string, any>[] {
+  if (!json || typeof json !== "object") return [];
+  const obj = json as Record<string, unknown>;
+  for (const key of keys) {
+    const val = obj[key];
+    if (Array.isArray(val)) {
+      return val
+        .filter((item): item is Record<string, any> => Boolean(item && typeof item === "object"))
+        .map((item) => (item.properties && typeof item.properties === "object" ? (item.properties as Record<string, any>) : item));
+    }
+  }
+  return [];
+}
+
+function isItemActive(item: Record<string, any>, now: number, startKeys: string[], endKeys: string[]): boolean {
+  for (const key of startKeys) {
+    const ms = parseIsoMs(item[key]);
+    if (ms !== null) {
+      if (now < ms) return false;
+      break;
+    }
+  }
+  for (const key of endKeys) {
+    const ms = parseIsoMs(item[key]);
+    if (ms !== null) {
+      if (now >= ms) return false;
+      break;
+    }
+  }
+  return true;
+}
+
+export function parseActiveMcds(json: unknown, now: number): MesoscaleDiscussion[] {
+  const startKeys = ["utc_issue", "product_issue", "issue", "valid"];
+  const endKeys = ["utc_expire", "product_expire", "expire", "expires"];
+  return rawItems(json, ["mcds", "features"])
+    .filter((item) => isItemActive(item, now, startKeys, endKeys))
+    .map((item) => {
+      const number = firstString(item, ["product_num", "mdnum", "number"]);
+      const id = firstString(item, ["product_id", "product_num", "mdnum", "utc_issue", "issue"]);
+      if (!id) return null;
+      return {
+        id,
+        number,
+        concerning: firstString(item, ["concerning"]),
+        watchProbability: firstString(item, ["watch_prob", "watch_confidence"]),
+      };
+    })
+    .filter((item): item is MesoscaleDiscussion => item !== null);
+}
+
+export function parseActiveMpds(json: unknown, now: number): MesoscaleDiscussion[] {
+  const startKeys = ["utc_issue", "issue", "product_issue"];
+  const endKeys = ["utc_expire", "expire", "product_expire", "expires"];
+  return rawItems(json, ["mpds", "features"])
+    .filter((item) => isItemActive(item, now, startKeys, endKeys))
+    .map((item): MesoscaleDiscussion | null => {
+      const number = firstString(item, ["product_num", "number"]);
+      const id = firstString(item, ["product_id", "product_num", "utc_issue", "issue"]);
+      if (!id) return null;
+      return {
+        id,
+        number,
+        concerning: firstString(item, ["concerning"]),
+        watchProbability: null,
+      };
+    })
+    .filter((item): item is MesoscaleDiscussion => item !== null);
+}
+
+const SPC_RANKS: Record<string, { rank: number; label: string }> = {
+  TSTM: { rank: 1, label: "General Thunderstorms" },
+  MRGL: { rank: 2, label: "Marginal Risk" },
+  SLGT: { rank: 3, label: "Slight Risk" },
+  ENH: { rank: 4, label: "Enhanced Risk" },
+  MDT: { rank: 5, label: "Moderate Risk" },
+  HIGH: { rank: 6, label: "High Risk" },
+};
+
+const WPC_ERO_RANKS: Record<string, { rank: number; label: string }> = {
+  MRGL: { rank: 1, label: "Marginal Risk" },
+  SLGT: { rank: 2, label: "Slight Risk" },
+  MDT: { rank: 3, label: "Moderate Risk" },
+  HIGH: { rank: 4, label: "High Risk" },
+};
+
+export function parseSpcOutlookRisk(json: unknown, now: number): OutlookRisk {
+  const endKeys = ["utc_expire", "expire", "expires", "valid_end"];
+  let best: OutlookRisk = { rank: 0, threshold: null, label: "None" };
+  for (const item of rawItems(json, ["outlooks", "outlook", "features"])) {
+    if (!isItemActive(item, now, [], endKeys)) continue;
+    const category = firstString(item, ["category"])?.toUpperCase();
+    if (category && category !== "CATEGORICAL") continue;
+    const threshold = firstString(item, ["threshold"])?.toUpperCase();
+    if (!threshold) continue;
+    const info = SPC_RANKS[threshold];
+    if (info && info.rank > best.rank) {
+      best = { rank: info.rank, threshold, label: info.label };
+    }
+  }
+  return best;
+}
+
+export function parseWpcEroRisk(json: unknown, now: number): OutlookRisk {
+  const startKeys = ["utc_issue", "issue", "valid", "valid_begin"];
+  const endKeys = ["utc_expire", "expire", "expires", "valid_end"];
+  let best: OutlookRisk = { rank: 0, threshold: null, label: "None" };
+  for (const item of rawItems(json, ["outlooks", "outlook", "features"])) {
+    if (!isItemActive(item, now, startKeys, endKeys)) continue;
+    const threshold = firstString(item, ["threshold"])?.toUpperCase();
+    if (!threshold) continue;
+    const info = WPC_ERO_RANKS[threshold];
+    if (info && info.rank > best.rank) {
+      best = { rank: info.rank, threshold, label: info.label };
+    }
+  }
+  return best;
+}
+
+export function mcdChange(
+  prev: ProductState | null,
+  items: MesoscaleDiscussion[],
+): { next: ProductState; event: EventPush | null } {
+  const ids = items.map((m) => m.id);
+  if (!prev?.ids) return { next: { ids }, event: null };
+  const current = new Set(ids);
+  const kept = prev.ids.filter((id) => current.has(id));
+  const fresh = items.filter((m) => !kept.includes(m.id));
+  const next: ProductState = { ids: [...kept, ...fresh.map((m) => m.id)] };
+  const newest = fresh[0];
+  if (!newest) return { next, event: null };
+  const title = newest.number ? `SPC Mesoscale Discussion #${newest.number}` : "SPC Mesoscale Discussion";
+  const detailParts: string[] = [];
+  if (newest.concerning) detailParts.push(`Concerning: ${newest.concerning}`);
+  if (newest.watchProbability) detailParts.push(`Watch probability: ${newest.watchProbability}`);
+  const detail = detailParts.join(". ");
+  return {
+    next,
+    event: {
+      kind: "spc_mcd",
+      title,
+      body: (name) =>
+        detail
+          ? `${detail} for ${name}.`
+          : `A new SPC Mesoscale Discussion was issued for ${name}. Open Forecaster Notes to read it.`,
+    },
+  };
+}
+
+export function mpdChange(
+  prev: ProductState | null,
+  items: MesoscaleDiscussion[],
+): { next: ProductState; event: EventPush | null } {
+  const ids = items.map((m) => m.id);
+  if (!prev?.ids) return { next: { ids }, event: null };
+  const current = new Set(ids);
+  const kept = prev.ids.filter((id) => current.has(id));
+  const fresh = items.filter((m) => !kept.includes(m.id));
+  const next: ProductState = { ids: [...kept, ...fresh.map((m) => m.id)] };
+  const newest = fresh[0];
+  if (!newest) return { next, event: null };
+  const title = newest.number ? `WPC Mesoscale Precipitation Discussion #${newest.number}` : "WPC Mesoscale Precipitation Discussion";
+  return {
+    next,
+    event: {
+      kind: "wpc_mpd",
+      title,
+      body: (name) =>
+        newest.concerning
+          ? `Concerning: ${newest.concerning} for ${name}.`
+          : `A new WPC Mesoscale Precipitation Discussion was issued for ${name}. Open Forecaster Notes to read it.`,
+    },
+  };
+}
+
+export function spcOutlookChange(
+  prev: ProductState | null,
+  risk: OutlookRisk,
+): { next: ProductState; event: EventPush | null } {
+  const next: ProductState = { rank: risk.rank, threshold: risk.threshold };
+  if (prev?.rank === undefined || prev.rank === null) return { next, event: null };
+  if (risk.rank <= prev.rank || risk.rank < 2) return { next, event: null };
+  const level = risk.rank - 1;
+  const prevLabel = prev.threshold ? SPC_RANKS[prev.threshold]?.label : null;
+  return {
+    next,
+    event: {
+      kind: "spc_outlook_upgrade",
+      title: `SPC Outlook Upgraded to ${risk.label}`,
+      body: (name) =>
+        prevLabel
+          ? `Day 1 Convective Outlook for ${name} upgraded from ${prevLabel} to ${risk.label} (level ${level} of 5).`
+          : `Day 1 Convective Outlook for ${name} upgraded to ${risk.label} (level ${level} of 5).`,
+    },
+  };
+}
+
+export function wpcEroChange(
+  prev: ProductState | null,
+  risk: OutlookRisk,
+): { next: ProductState; event: EventPush | null } {
+  const next: ProductState = { rank: risk.rank, threshold: risk.threshold };
+  if (prev?.rank === undefined || prev.rank === null) return { next, event: null };
+  if (risk.rank <= prev.rank || risk.rank < 1) return { next, event: null };
+  const prevLabel = prev.threshold ? WPC_ERO_RANKS[prev.threshold]?.label : null;
+  return {
+    next,
+    event: {
+      kind: "wpc_ero_upgrade",
+      title: `Excessive Rainfall Outlook Upgraded to ${risk.label}`,
+      body: (name) =>
+        prevLabel
+          ? `WPC Day 1 Excessive Rainfall Outlook for ${name} upgraded from ${prevLabel} to ${risk.label} (level ${risk.rank} of 4).`
+          : `WPC Day 1 Excessive Rainfall Outlook for ${name} upgraded to ${risk.label} (level ${risk.rank} of 4).`,
+    },
+  };
+}
 
 export interface MinutelyPoint {
   time: number;

@@ -27,6 +27,10 @@ const RUST_ONLY_SETTINGS: &[&str] = &[
     "air_quality_alert_threshold_us",
     "air_quality_alert_threshold_european",
     "show_local_official_readings",
+    "notify_spc_mcd",
+    "notify_wpc_mpd",
+    "notify_spc_outlook_upgrade",
+    "notify_wpc_ero_upgrade",
 ];
 
 fn rust_only_default(key: &str) -> Option<Value> {
@@ -41,6 +45,10 @@ fn rust_only_default(key: &str) -> Option<Value> {
             Some(Value::String("unhealthy_for_sensitive_groups".into()))
         }
         "air_quality_alert_threshold_european" => Some(Value::String("poor".into())),
+        "notify_spc_mcd"
+        | "notify_wpc_mpd"
+        | "notify_spc_outlook_upgrade"
+        | "notify_wpc_ero_upgrade" => Some(Value::Bool(false)),
         // New installs follow each location's units instead of showing both.
         "temperature_unit" => Some(Value::String("auto".into())),
         _ => None,

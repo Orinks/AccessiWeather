@@ -12,7 +12,17 @@ export interface Registration {
 
 export const MAX_LOCATIONS = 20;
 const SEVERITIES = new Set(["extreme", "severe", "moderate", "minor"]);
-export const EVENTS = ["discussion", "hwo", "sps", "precip_start", "precip_stop"];
+export const EVENTS = [
+  "discussion",
+  "hwo",
+  "sps",
+  "spc_mcd",
+  "wpc_mpd",
+  "spc_outlook",
+  "wpc_ero",
+  "precip_start",
+  "precip_stop",
+];
 
 export function validateRegistration(body: unknown): Registration | string {
   const b = body as Record<string, any> | null;

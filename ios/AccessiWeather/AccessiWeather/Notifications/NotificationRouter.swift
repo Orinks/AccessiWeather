@@ -155,6 +155,10 @@ final class NotificationRouter: NSObject, ObservableObject, UNUserNotificationCe
         if lowerTitle.contains("forecast discussion") { return .afd }
         if lowerTitle.contains("hazardous weather outlook") { return .hwo }
         if lowerTitle.contains("special weather statement") { return .sps }
+        if lowerTitle.contains("mesoscale discussion") { return .spcMCD }
+        if lowerTitle.contains("precipitation discussion") { return .wpcMPD }
+        if lowerTitle.contains("convective outlook") { return .spcOutlook }
+        if lowerTitle.contains("excessive rainfall outlook") { return .wpcERO }
         return nil
     }
 
@@ -163,6 +167,10 @@ final class NotificationRouter: NSObject, ObservableObject, UNUserNotificationCe
         case "discussion_update": return .afd
         case "hwo_update": return .hwo
         case "sps_issued": return .sps
+        case "spc_mcd": return .spcMCD
+        case "wpc_mpd": return .wpcMPD
+        case "spc_outlook_upgrade": return .spcOutlook
+        case "wpc_ero_upgrade": return .wpcERO
         default: return nil
         }
     }
