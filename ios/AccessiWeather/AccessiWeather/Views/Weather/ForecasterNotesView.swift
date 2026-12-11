@@ -224,10 +224,10 @@ struct ForecasterNotesView: View {
                 ProgressView("Loading \(selectedProduct.fullName)…")
                     .accessibilityElement(children: .combine)
             } else if let errorMessage {
-                ContentUnavailableView(
-                    "Product Unavailable",
+                EmptyStateView(
+                    title: "Product Unavailable",
                     systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage)
+                    description: errorMessage
                 )
             } else if noProduct {
                 Text(noProductMessage)

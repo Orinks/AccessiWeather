@@ -26,8 +26,10 @@ struct WeatherView: View {
                 RadioView(radio: model.radio, directory: model.radioStations)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    locationMenu
+                if locationStore.locations.count >= 2 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        locationMenu
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -37,14 +39,16 @@ struct WeatherView: View {
                     }
                     .accessibilityHint("Opens nearby NOAA Weather Radio stations")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await model.refresh(force: true) }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+                if model.selectedLocation != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await model.refresh(force: true) }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(model.isLoading)
+                        .accessibilityHint("Fetches the latest weather for the selected location")
                     }
-                    .disabled(model.isLoading || model.selectedLocation == nil)
-                    .accessibilityHint("Fetches the latest weather for the selected location")
                 }
             }
         }
@@ -66,7 +70,6 @@ struct WeatherView: View {
         } label: {
             Label("Switch Location", systemImage: "list.bullet")
         }
-        .disabled(locationStore.locations.count < 2)
         .accessibilityHint("Choose which saved location to show")
     }
 

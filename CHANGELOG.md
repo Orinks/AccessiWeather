@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 
 ### Fixed
+- On iOS, VoiceOver no longer lands on dimmed Switch Location, Refresh, Edit, or Clear toolbar buttons when inactive, and now reads UV safety tips and aviation METAR/TAF messages.
 - On iOS, previewing a sound pack in Settings now plays the same alert sample sound as the desktop app.
 - On iOS, tapping a Forecast Discussion, Hazardous Weather Outlook, or Special Weather Statement notification now opens Forecaster Notes immediately without flashing or focusing the main Weather screen first.
 - On iOS, tapping a Forecast Discussion or weather alert notification no longer crashes and opens the discussion directly.
