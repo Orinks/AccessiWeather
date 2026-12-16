@@ -595,9 +595,8 @@ fn hotkey_playback_while_open_is_reflected() {
     wait_for(&dialog, status_is("Stopped"));
 }
 
-#[test]
-fn missing_stream_shows_the_python_message_box() {
-    let env = env(&[]);
+/// A dialog over `stations` whose stream lookups all come back empty.
+fn open_without_streams(env: &Env, stations: Vec<Station>) -> Arc<RadioDialog> {
     let empty_http: Arc<dyn aw_providers::HttpClient> = Arc::new(FixtureClient::new());
     let cache = Arc::new(Mutex::new(StationAvailabilityCache::new(
         env.dir.path().join(AVAILABILITY_FILE_NAME),
@@ -618,7 +617,7 @@ fn missing_stream_shows_the_python_message_box() {
             cache.clone(),
         )),
         availability_cache: cache,
-        station_database: env.ctx.stations.clone(),
+        station_database: Arc::new(StationDatabase::with_stations(stations)),
     };
     let events = env.events.clone();
     let dialog = RadioDialog::open(
@@ -628,7 +627,16 @@ fn missing_stream_shows_the_python_message_box() {
         vec![],
         Arc::new(move |e| events.lock().unwrap().push(e)),
     );
+    wait_for(&dialog, |v| v.status != "Finding stations...");
+    dialog
+}
+
+#[test]
+fn missing_stream_shows_the_python_message_box() {
+    let env = env(&[]);
+    let dialog = open_without_streams(&env, vec![aaa11(), bbb22(), ccc33()]);
     wait_for(&dialog, status_is("Ready"));
+    assert_eq!(dialog.view().broadcastify_url, None);
     dialog.play_stop();
     wait_for(&dialog, status_is("No stream available for AAA11"));
     assert!(env.backend.opened().is_empty());
@@ -638,6 +646,38 @@ fn missing_stream_shows_the_python_message_box() {
             title: "Stream Not Available".into(),
             message: "No online stream is available for station AAA11 (New York).\n\nNot all NOAA \
                       Weather Radio stations have online streams."
+                .into(),
+        }]
+    );
+}
+
+#[test]
+fn stations_on_broadcastify_link_to_their_feed_page() {
+    let env = env(&[]);
+    let wxl42 = Station::new("WXL42", 162.4, "Winston-Salem, NC", 36.38, -80.36, "NC");
+    let dialog = open_without_streams(&env, vec![wxl42]);
+    // No WeatherIndex feed, so it only shows with unavailable stations.
+    dialog.set_show_unavailable(true);
+    let view = wait_for(&dialog, status_is("Ready"));
+    assert!(
+        view.station_choices[0].ends_with(", on Broadcastify"),
+        "{:?}",
+        view.station_choices
+    );
+    assert_eq!(
+        view.broadcastify_url.as_deref(),
+        Some("https://www.broadcastify.com/listen/feed/38524")
+    );
+    dialog.play_stop();
+    wait_for(&dialog, status_is("No stream available for WXL42"));
+    assert!(env.backend.opened().is_empty());
+    assert_eq!(
+        env.messages(),
+        [DialogEvent::ShowMessage {
+            title: "Stream Not Available".into(),
+            message: "No online stream is available for station WXL42 (Winston-Salem, NC).\n\n\
+                      Broadcastify carries this station. Choose Open on Broadcastify to listen in \
+                      your web browser."
                 .into(),
         }]
     );
