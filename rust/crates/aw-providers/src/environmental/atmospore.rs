@@ -224,7 +224,7 @@ impl AtmosporeClient {
         if self.api_key.is_empty() {
             return Ok(None);
         }
-        let date = now.format("%Y-%m-%d").to_string();
+        let date = now.with_timezone(&Utc).format("%Y-%m-%d").to_string();
         let key = Self::cache_key(location.latitude, location.longitude, &date);
         if let Some((at, reading)) = self.cache.lock().unwrap().get(&key) {
             if at.elapsed() < self.ttl {
@@ -348,6 +348,16 @@ mod tests {
         assert_eq!(http.request_log().len(), 1);
         assert!(http.request_log()[0].contains("dt=2026-04-15"));
         assert!(http.header_log()[0].contains(&("x-api-key".into(), "ak_test".into())));
+    }
+
+    #[test]
+    fn formats_request_date_in_utc() {
+        let http = Arc::new(FixtureClient::new().with(ENDPOINT, sample_totals_payload()));
+        let client = AtmosporeClient::new(http.clone(), "ak_test", "AccessiWeather/2.0");
+        let dc = Location::new("DC", 38.8977, -77.0365).with_country("US");
+        let late_local = DateTime::parse_from_rfc3339("2026-04-15T22:00:00-05:00").unwrap();
+        let _ = client.fetch(&dc, late_local).unwrap();
+        assert!(http.request_log()[0].contains("dt=2026-04-16"));
     }
 
     #[test]
