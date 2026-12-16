@@ -365,7 +365,6 @@ fn strings(items: &[&str]) -> Vec<String> {
 fn build(parent: &Frame, v: &DialogView) -> Widgets {
     let dialog = Dialog::builder(parent, DIALOG_TITLE)
         .with_style(DialogStyle::DefaultDialogStyle | DialogStyle::ResizeBorder)
-        .with_size(450, 350)
         .build();
     let panel = Panel::builder(&dialog).build();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
@@ -464,6 +463,9 @@ fn build(parent: &Frame, v: &DialogView) -> Widgets {
     let dialog_sizer = BoxSizer::builder(Orientation::Vertical).build();
     dialog_sizer.add(&panel, 1, SizerFlag::Expand, 0);
     dialog.set_sizer(dialog_sizer, true);
+    // Grow to fit every control; the old fixed 450x350 clipped the buttons.
+    dialog.set_min_size(Size::new(450, -1));
+    dialog.fit();
 
     let w = Widgets {
         dialog,
