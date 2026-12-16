@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- In Settings, API Keys, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
+- In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
 - You can now opt in to notifications for SPC Mesoscale Discussions, WPC Precipitation Discussions, and SPC/WPC outlook upgrades on desktop and iOS.
 - On iOS, Forecaster Notes now checks coordinate-based SPC convective and WPC excessive rainfall risk outlooks, watches, and mesoscale discussions for your exact location.
 - Forecaster Notes and National Products on desktop and iOS now include all local NWS office discussions and national center discussions from WPC, CPC, SPC, NHC, and OPC.
