@@ -126,6 +126,7 @@ fn main() {
             prefer_airnow: false,
             aqi_preference: AqiPreference::Auto,
             pollutant_detail: true,
+            ..FetchOptions::default()
         };
         let label = format!("Current air quality with pollutant list, {}", loc.name);
         match env.fetch(loc, options, now()) {

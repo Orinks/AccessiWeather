@@ -48,7 +48,7 @@ struct SettingsDialog {
     form: RefCell<SettingsForm>,
     /// `_pw_key_cleared` and friends, in `GUARDED_API_KEYS` order: the user
     /// edited that key field since the last load.
-    cleared: [Cell<bool>; 5],
+    cleared: [Cell<bool>; 7],
     /// `_loaded_tab_values`.
     loaded_values: RefCell<Option<Map<String, Value>>>,
     speech_preview: RefCell<Option<SystemReadingVoice>>,
@@ -212,6 +212,8 @@ impl SettingsDialog {
             c.openrouter_key,
             c.venice_key,
             c.openaq_key,
+            c.google_pollen_key,
+            c.atmospore_key,
         ]
         .into_iter()
         .enumerate()
@@ -235,6 +237,18 @@ impl SettingsDialog {
         });
         c.validate_openaq_key
             .on_click(call(self, Self::on_validate_openaq_api_key));
+        c.get_google_pollen_key.on_click(|_| {
+            actions::open_url(
+                "https://console.cloud.google.com/apis/library/pollen.googleapis.com",
+            );
+        });
+        c.validate_google_pollen_key
+            .on_click(call(self, Self::on_validate_google_pollen_api_key));
+        c.get_atmospore_key.on_click(|_| {
+            actions::open_url("https://atmospore.com/account");
+        });
+        c.validate_atmospore_key
+            .on_click(call(self, Self::on_validate_atmospore_api_key));
 
         c.ai_provider.on_selection_changed(move |_| {
             c.apply_provider_visibility(c.ai_provider.get_selection().map_or(0, |i| i as usize));
@@ -574,7 +588,7 @@ impl SettingsDialog {
         control.select_all();
     }
 
-    fn cleared_flags(&self) -> [bool; 5] {
+    fn cleared_flags(&self) -> [bool; 7] {
         std::array::from_fn(|i| self.cleared[i].get())
     }
 
@@ -1178,6 +1192,16 @@ impl SettingsDialog {
     fn on_validate_openaq_api_key(&self) {
         let key = self.c.openaq_key.get_value();
         self.validate_provider_key(key, "OpenAQ", actions::validate_openaq_key);
+    }
+
+    fn on_validate_google_pollen_api_key(&self) {
+        let key = self.c.google_pollen_key.get_value();
+        self.validate_provider_key(key, "Google Pollen", actions::validate_google_pollen_key);
+    }
+
+    fn on_validate_atmospore_api_key(&self) {
+        let key = self.c.atmospore_key.get_value();
+        self.validate_provider_key(key, "Atmospore", actions::validate_atmospore_key);
     }
 
     /// `_on_validate_openrouter_key` / `_on_validate_venice_key`: validate

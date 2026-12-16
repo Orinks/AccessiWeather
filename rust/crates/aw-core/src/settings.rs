@@ -141,6 +141,12 @@ pub struct AppSettings {
     /// OpenAQ v3 key for observed station readings worldwide.
     #[serde(default, skip_serializing)]
     pub openaq_api_key: String,
+    /// Google Maps Platform Pollen API key for daily pollen forecasts.
+    #[serde(default, skip_serializing)]
+    pub google_pollen_api_key: String,
+    /// Atmospore API key for global and U.S. pollen forecasts.
+    #[serde(default, skip_serializing)]
+    pub atmospore_api_key: String,
     #[serde(default = "d_true")]
     pub auto_update_enabled: bool,
     #[serde(default = "d_stable")]
@@ -262,6 +268,10 @@ pub struct AppSettings {
     pub air_quality_alert_threshold_european: String,
     #[serde(default = "d_true")]
     pub pollen_enabled: bool,
+    /// Pollen data source: "auto" (Google Pollen -> Atmospore -> Open-Meteo),
+    /// "google", "atmospore", or "openmeteo".
+    #[serde(default = "d_auto")]
+    pub pollen_source: String,
     #[serde(default = "d_true")]
     pub offline_cache_enabled: bool,
     #[serde(default = "d_180")]
@@ -374,6 +384,29 @@ impl Default for AppSettings {
 }
 
 const VALID_DATA_SOURCES: [&str; 4] = ["auto", "nws", "openmeteo", "pirateweather"];
+pub const VALID_POLLEN_SOURCES: [&str; 4] = ["auto", "google", "atmospore", "openmeteo"];
+
+/// Preferred pollen provider (`AppSettings::pollen_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PollenSource {
+    /// Use Google Pollen or Atmospore when a key is configured, falling back to Open-Meteo.
+    #[default]
+    Auto,
+    Google,
+    Atmospore,
+    OpenMeteo,
+}
+
+impl PollenSource {
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "google" => Self::Google,
+            "atmospore" => Self::Atmospore,
+            "openmeteo" => Self::OpenMeteo,
+            _ => Self::Auto,
+        }
+    }
+}
 const SOURCE_LIST_KEYS: [&str; 4] = [
     "source_priority_us",
     "source_priority_international",
@@ -523,6 +556,7 @@ impl AppSettings {
             "iso",
         );
         keep_valid(&mut s.data_source, &VALID_DATA_SOURCES, "auto");
+        keep_valid(&mut s.pollen_source, &VALID_POLLEN_SOURCES, "auto");
         keep_valid(
             &mut s.air_quality_index,
             &["auto", "us", "european"],

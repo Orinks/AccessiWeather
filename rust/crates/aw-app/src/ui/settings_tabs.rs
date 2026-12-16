@@ -261,6 +261,7 @@ pub(crate) struct Controls {
     pub scheduled_speech: ScheduledSpeechControls,
     // Data Sources
     pub data_source: Choice,
+    pub pollen_source: Choice,
     pub source_settings_summary: TextCtrl,
     pub configure_source_settings: Button,
     pub pirate_weather: PirateWeatherSection,
@@ -270,6 +271,12 @@ pub(crate) struct Controls {
     pub openaq_key: TextCtrl,
     pub get_openaq_key: Button,
     pub validate_openaq_key: Button,
+    pub google_pollen_key: TextCtrl,
+    pub get_google_pollen_key: Button,
+    pub validate_google_pollen_key: Button,
+    pub atmospore_key: TextCtrl,
+    pub get_atmospore_key: Button,
+    pub validate_atmospore_key: Button,
     // AI
     pub ai_provider: Choice,
     pub openrouter_panel: Panel,
@@ -702,6 +709,10 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         8,
         |p| choice(p, &DATA_SOURCE_CHOICES),
     );
+    let pollen_section = create_section(&sources, &sizer, "Pollen source");
+    let (_, pollen_source) = labeled(&sources, &pollen_section, "Pollen source:", false, 8, |p| {
+        choice(p, &POLLEN_SOURCE_CHOICES)
+    });
     let auto_section = create_section(&sources, &sizer, "Automatic mode");
     let source_settings_summary = TextCtrl::builder(&sources)
         .with_value(&SourceSettings::default().summary_text())
@@ -776,6 +787,54 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         10,
     );
     keys_section.add_sizer(&openaq_sizer, 0, SizerFlag::Expand, 0);
+
+    let google_pollen_sizer = BoxSizer::builder(Orientation::Vertical).build();
+    google_pollen_sizer.add(&text(&sources, "Google Pollen"), 0, LRBE, 10);
+    let (_, google_pollen_key) = labeled(
+        &sources,
+        &google_pollen_sizer,
+        "Google Pollen API key:",
+        true,
+        8,
+        |p| text_ctrl(p, 280, TextCtrlStyle::Password),
+    );
+    let google_pollen_buttons = BoxSizer::builder(Orientation::Horizontal).build();
+    let get_google_pollen_key = button(&sources, "Get Google Pollen key");
+    google_pollen_buttons.add(&get_google_pollen_key, 0, SizerFlag::Right, 10);
+    let validate_google_pollen_key = button(&sources, "Validate Google Pollen key");
+    google_pollen_buttons.add(&validate_google_pollen_key, 0, SizerFlag::empty(), 0);
+    google_pollen_sizer.add_sizer(&google_pollen_buttons, 0, LRB, 10);
+    add_help_text(
+        &sources,
+        &google_pollen_sizer,
+        "Optional: daily pollen forecasts including U.S. locations (5,000 free calls/month; Google Cloud billing account required). Your API key is stored securely.",
+        10,
+    );
+    keys_section.add_sizer(&google_pollen_sizer, 0, SizerFlag::Expand, 0);
+
+    let atmospore_sizer = BoxSizer::builder(Orientation::Vertical).build();
+    atmospore_sizer.add(&text(&sources, "Atmospore"), 0, LRBE, 10);
+    let (_, atmospore_key) = labeled(
+        &sources,
+        &atmospore_sizer,
+        "Atmospore API key:",
+        true,
+        8,
+        |p| text_ctrl(p, 280, TextCtrlStyle::Password),
+    );
+    let atmospore_buttons = BoxSizer::builder(Orientation::Horizontal).build();
+    let get_atmospore_key = button(&sources, "Get Atmospore key");
+    atmospore_buttons.add(&get_atmospore_key, 0, SizerFlag::Right, 10);
+    let validate_atmospore_key = button(&sources, "Validate Atmospore key");
+    atmospore_buttons.add(&validate_atmospore_key, 0, SizerFlag::empty(), 0);
+    atmospore_sizer.add_sizer(&atmospore_buttons, 0, LRB, 10);
+    add_help_text(
+        &sources,
+        &atmospore_sizer,
+        "Optional: global and U.S. pollen forecasts (100 free calls/day; no credit card required). Your API key is stored securely.",
+        10,
+    );
+    keys_section.add_sizer(&atmospore_sizer, 0, SizerFlag::Expand, 0);
     finish_page(notebook, sources, sizer, TAB_LABELS[4]);
 
     // --- AI (`settings_tabs/ai.py`) ---
@@ -1048,6 +1107,7 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         configure_event_sounds,
         scheduled_speech,
         data_source,
+        pollen_source,
         source_settings_summary,
         configure_source_settings,
         pirate_weather: PirateWeatherSection {
@@ -1064,6 +1124,12 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         openaq_key,
         get_openaq_key,
         validate_openaq_key,
+        google_pollen_key,
+        get_google_pollen_key,
+        validate_google_pollen_key,
+        atmospore_key,
+        get_atmospore_key,
+        validate_atmospore_key,
         ai_provider,
         openrouter_panel,
         openrouter_key,
@@ -1233,6 +1299,7 @@ impl Controls {
             (&self.event_sounds_summary, "Event sound summary"),
             (&self.configure_event_sounds, "Choose event sounds"),
             (&self.data_source, "Weather source"),
+            (&self.pollen_source, "Pollen source"),
             (&self.pirate_weather.key, "Pirate Weather API key"),
             (&self.airnow_key, "AirNow API key"),
             (&self.get_airnow_key, "Get AirNow key"),
@@ -1240,6 +1307,12 @@ impl Controls {
             (&self.openaq_key, "OpenAQ API key"),
             (&self.get_openaq_key, "Get OpenAQ key, opens browser"),
             (&self.validate_openaq_key, "Validate OpenAQ key"),
+            (&self.google_pollen_key, "Google Pollen API key"),
+            (&self.get_google_pollen_key, "Get Google Pollen key, opens browser"),
+            (&self.validate_google_pollen_key, "Validate Google Pollen key"),
+            (&self.atmospore_key, "Atmospore API key"),
+            (&self.get_atmospore_key, "Get Atmospore key, opens browser"),
+            (&self.validate_atmospore_key, "Validate Atmospore key"),
             (&self.source_settings_summary, "Automatic mode source summary"),
             (&self.configure_source_settings, "Configure automatic mode budget and sources"),
             (&self.ai_provider, "AI provider"),
@@ -1373,9 +1446,12 @@ impl Controls {
             .set_label(&f.event_sound_summary());
 
         self.data_source.set_selection(f.data_source as u32);
+        self.pollen_source.set_selection(f.pollen_source as u32);
         self.pirate_weather.key.change_value(&f.pw_key);
         self.airnow_key.change_value(&f.airnow_key);
         self.openaq_key.change_value(&f.openaq_key);
+        self.google_pollen_key.change_value(&f.google_pollen_key);
+        self.atmospore_key.change_value(&f.atmospore_key);
         self.push_source_settings_summary(f);
         self.update_api_key_visibility(f);
 
@@ -1475,9 +1551,12 @@ impl Controls {
         f.sound_pack = self.sound_pack.get_selection().map(|i| i as usize);
 
         f.data_source = selection(&self.data_source);
+        f.pollen_source = selection(&self.pollen_source);
         f.pw_key = self.pirate_weather.key.get_value();
         f.airnow_key = self.airnow_key.get_value();
         f.openaq_key = self.openaq_key.get_value();
+        f.google_pollen_key = self.google_pollen_key.get_value();
+        f.atmospore_key = self.atmospore_key.get_value();
 
         f.ai_provider = selection(&self.ai_provider);
         f.openrouter_key = self.openrouter_key.get_value();

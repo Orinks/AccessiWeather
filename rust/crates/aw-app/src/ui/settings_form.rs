@@ -116,6 +116,13 @@ pub(crate) const DATA_SOURCE_CHOICES: [&str; 4] = [
     "Pirate Weather (global forecast and alerts, API key)",
 ];
 const SOURCE_VALUES: [&str; 4] = ["auto", "nws", "openmeteo", "pirateweather"];
+pub(crate) const POLLEN_SOURCE_CHOICES: [&str; 4] = [
+    "Automatic (Google Pollen, Atmospore, then Open-Meteo)",
+    "Google Pollen (API key, 5,000 free calls/month with billing)",
+    "Atmospore (API key, 100 free calls/day, no card required)",
+    "Open-Meteo (no API key, limited US coverage)",
+];
+const POLLEN_SOURCE_VALUES: [&str; 4] = ["auto", "google", "atmospore", "openmeteo"];
 const AUTO_MODE_BUDGET_VALUES: [&str; 3] = ["economy", "balanced", "max_coverage"];
 const AUTO_MODE_BUDGET_LABELS: [&str; 3] = ["Economy", "Balanced", "Max coverage"];
 const DEFAULT_BUDGET_INDEX: i32 = 2;
@@ -165,12 +172,14 @@ pub(crate) const UPDATE_CHANNEL_CHOICES: [&str; 2] = [
 
 /// The API key fields guarded against accidental blanking on save, in
 /// `_save_settings` order: (setting, control).
-pub(crate) const GUARDED_API_KEYS: [(&str, &str); 5] = [
+pub(crate) const GUARDED_API_KEYS: [(&str, &str); 7] = [
     ("pirate_weather_api_key", "pw_key"),
     ("airnow_api_key", "airnow_key"),
     ("openrouter_api_key", "openrouter_key"),
     ("venice_api_key", "venice_key"),
     ("openaq_api_key", "openaq_key"),
+    ("google_pollen_api_key", "google_pollen_key"),
+    ("atmospore_api_key", "atmospore_key"),
 ];
 
 fn position<T: PartialEq>(values: &[T], value: &T) -> Option<usize> {
@@ -331,7 +340,7 @@ pub(crate) struct DialogState {
     /// `GeneralTab._saved_hotkey`.
     pub saved_hotkey: String,
     /// `_original_*_key`, in `GUARDED_API_KEYS` order.
-    pub original_keys: [String; 5],
+    pub original_keys: [String; 7],
     /// `_loaded_startup_enabled`.
     pub loaded_startup_enabled: bool,
 }
@@ -412,9 +421,12 @@ pub(crate) struct SettingsForm {
     pub sound_pack: Option<usize>,
     // Data Sources
     pub data_source: usize,
+    pub pollen_source: usize,
     pub pw_key: String,
     pub airnow_key: String,
     pub openaq_key: String,
+    pub google_pollen_key: String,
+    pub atmospore_key: String,
     // AI
     pub ai_provider: usize,
     pub openrouter_key: String,
@@ -587,12 +599,17 @@ impl SettingsForm {
 
     fn load_data_sources(&mut self, s: &AppSettings) {
         self.data_source = index_of(&SOURCE_VALUES, &s.data_source, 0);
+        self.pollen_source = index_of(&POLLEN_SOURCE_VALUES, &s.pollen_source, 0);
         self.pw_key = s.pirate_weather_api_key.clone();
         self.airnow_key = s.airnow_api_key.clone();
         self.state.original_keys[0] = s.pirate_weather_api_key.clone();
         self.state.original_keys[1] = s.airnow_api_key.clone();
         self.openaq_key = s.openaq_api_key.clone();
         self.state.original_keys[4] = s.openaq_api_key.clone();
+        self.google_pollen_key = s.google_pollen_api_key.clone();
+        self.state.original_keys[5] = s.google_pollen_api_key.clone();
+        self.atmospore_key = s.atmospore_api_key.clone();
+        self.state.original_keys[6] = s.atmospore_api_key.clone();
         let strategy = index_of(&STATION_STRATEGY_VALUES, &s.station_selection_strategy, 0);
         let budget = position(&AUTO_MODE_BUDGET_VALUES, &s.auto_mode_api_budget.as_str())
             .map_or(DEFAULT_BUDGET_INDEX, |i| i as i32);
@@ -904,9 +921,12 @@ impl SettingsForm {
             // Data Sources
             json!({
                 "data_source": SOURCE_VALUES[self.data_source],
+                "pollen_source": POLLEN_SOURCE_VALUES[self.pollen_source],
                 "pirate_weather_api_key": self.pw_key,
                 "airnow_api_key": self.airnow_key,
                 "openaq_api_key": self.openaq_key,
+                "google_pollen_api_key": self.google_pollen_key,
+                "atmospore_api_key": self.atmospore_key,
                 "source_priority_us": us,
                 "source_priority_international": international,
                 "auto_mode_api_budget": budget,
@@ -956,7 +976,7 @@ impl SettingsForm {
     /// The API key guard in `_save_settings`: a key that loaded non-empty and
     /// is now blank is only dropped when the user edited that field
     /// (`cleared`); otherwise the stored key is kept.
-    pub fn guard_api_keys(&self, values: &mut Map<String, Value>, cleared: [bool; 5]) {
+    pub fn guard_api_keys(&self, values: &mut Map<String, Value>, cleared: [bool; 7]) {
         for (i, (setting, _)) in GUARDED_API_KEYS.iter().enumerate() {
             let blank = values
                 .get(*setting)
