@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - In Settings, Audio, choose how scheduled readings speak and preview the system voice, rate, and pitch before saving.
 - Pick a sound card in Settings, Audio, and notification sounds, NOAA Weather Radio, and SAPI5 scheduled readings all play through it.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
+- NOAA Weather Radio has an Open on Broadcastify button that opens the feed page for 123 transmitters, including ones the app can't play, like Winston-Salem.
 
 ### Fixed
 - On iOS, VoiceOver no longer lands on dimmed Switch Location, Refresh, Edit, or Clear toolbar buttons when inactive, and now reads UV safety tips and aviation METAR/TAF messages.

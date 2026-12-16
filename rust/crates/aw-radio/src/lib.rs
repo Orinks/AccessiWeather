@@ -10,6 +10,7 @@
 pub mod audio;
 pub mod auto_tune;
 pub mod availability;
+pub mod broadcastify;
 mod context;
 mod data;
 pub mod dialog;
