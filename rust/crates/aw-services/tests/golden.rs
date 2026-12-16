@@ -366,6 +366,7 @@ fn settings_and_locations_export_documents() {
         Some(json!(true))
     );
     assert_eq!(exported.remove("air_quality_index"), Some(json!("auto")));
+    assert_eq!(exported.remove("pollen_source"), Some(json!("auto")));
     assert_eq!(
         exported.remove("air_quality_alerts_enabled"),
         Some(json!(false))
@@ -386,12 +387,18 @@ fn settings_and_locations_export_documents() {
     ] {
         assert_eq!(exported.remove(key), Some(json!(false)));
     }
-    // API keys, the Rust-only OpenAQ one included, never leave the keyring.
+    // API keys, the Rust-only ones included, never leave the keyring.
     assert!(!exported.contains_key("openaq_api_key"));
+    assert!(!exported.contains_key("google_pollen_api_key"));
+    assert!(!exported.contains_key("atmospore_api_key"));
     let mut with_key = config.clone();
     with_key.settings.openaq_api_key = "secret".into();
+    with_key.settings.google_pollen_api_key = "gsecret".into();
+    with_key.settings.atmospore_api_key = "asecret".into();
     let keyed = import_export::settings_export(&with_key, "now");
     assert!(keyed["settings"].get("openaq_api_key").is_none());
+    assert!(keyed["settings"].get("google_pollen_api_key").is_none());
+    assert!(keyed["settings"].get("atmospore_api_key").is_none());
     if !g["config"]["settings"]
         .as_object()
         .is_some_and(|m| m.contains_key("temperature_unit"))
