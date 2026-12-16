@@ -123,6 +123,9 @@ pub fn parse_forecast(payload: &Value) -> Option<GooglePollenReading> {
     let mut best_plant: Option<(f64, String)> = None;
     if let Some(plants) = day.get("plantInfo").and_then(Value::as_array) {
         for plant in plants {
+            if plant.get("inSeason").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
             let Some((value, _)) = parse_index_info(plant) else {
                 continue;
             };
@@ -344,6 +347,27 @@ mod tests {
         assert_eq!(reading.index, 3.0);
         assert_eq!(reading.category, "Moderate");
         assert_eq!(reading.primary_allergen.as_deref(), Some("Grass"));
+    }
+
+    #[test]
+    fn skips_out_of_season_plants_for_primary_allergen() {
+        let payload = json!({
+            "regionCode": "US",
+            "dailyInfo": [{
+                "pollenTypeInfo": [
+                    {"code": "TREE", "displayName": "Tree", "inSeason": true,
+                     "indexInfo": {"value": 3, "category": "Moderate"}}
+                ],
+                "plantInfo": [
+                    {"code": "MAPLE", "displayName": "Maple", "inSeason": false,
+                     "indexInfo": {"value": 5, "category": "Very High"}},
+                    {"code": "OAK", "displayName": "Oak", "inSeason": true,
+                     "indexInfo": {"value": 3, "category": "Moderate"}}
+                ]
+            }]
+        });
+        let reading = parse_forecast(&payload).unwrap();
+        assert_eq!(reading.primary_allergen.as_deref(), Some("Oak"));
     }
 
     #[test]
