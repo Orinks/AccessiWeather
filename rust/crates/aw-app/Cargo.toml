@@ -33,7 +33,7 @@ tracing-subscriber.workspace = true
 # library shipped beside the executable.
 [target.'cfg(windows)'.dependencies]
 prismer = { workspace = true, features = ["static"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_Threading",
