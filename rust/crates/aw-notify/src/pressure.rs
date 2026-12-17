@@ -29,7 +29,8 @@ use crate::Toast;
 
 const HPA_PER_INHG: f64 = 33.8639;
 const MAX_HISTORY_HOURS: i64 = 24;
-const MAX_HISTORY_SAMPLES: usize = 48;
+/// 24 hours at `MIN_HISTORY_SPACING_MINUTES` (10 min) is 144 samples.
+const MAX_HISTORY_SAMPLES: usize = 150;
 const MIN_HISTORY_SPACING_MINUTES: i64 = 10;
 const MIN_OBSERVED_SPAN_MINUTES: i64 = 15;
 const FORECAST_BOUNDARY_GRACE_MINUTES: i64 = 30;
@@ -1004,5 +1005,32 @@ mod tests {
             now(),
         );
         assert!(step(&mut t, &flat, &s, now()).is_none());
+    }
+
+    #[test]
+    fn observed_history_retains_full_24h_at_ten_minute_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = PressureAlertTracker::new(RuntimeState::open(dir.path()));
+        let mut s = settings(true);
+        s.pressure_change_alert_hours = 24;
+        s.pressure_change_alert_threshold_mb = 5.0;
+        let loc = location("Boston", Some("US"));
+
+        // 120 samples every 10 minutes (= 20 hours) slowly dropping 5.5 hPa total
+        // (~0.046 hPa per step, so no 8h sub-window reaches 5.0 hPa).
+        let start = now();
+        let mut triggered = None;
+        for i in 0..=120 {
+            let at = start + Duration::minutes(i * 10);
+            let mb = 1020.0 - (i as f64) * (5.5 / 120.0);
+            let w = weather_with_hourly(loc.clone(), Some(mb), &[], at);
+            if let Some(ev) = step(&mut t, &w, &s, at) {
+                triggered = Some(ev);
+                break;
+            }
+        }
+        let ev = triggered.expect("24h observed drop should trigger after >48 samples");
+        assert_eq!(ev.direction, PressureDirection::Falling);
+        assert_eq!(ev.source, PressureChangeSource::Observed);
     }
 }
