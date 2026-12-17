@@ -256,25 +256,26 @@ fn scan_forecast_against_base(
     (min_drop, max_rise, plausible_count)
 }
 
-/// Returns the hourly forecast's own baseline at the current hour (from the
+/// Returns the hourly forecast's own baseline at or just before `now` (from the
 /// same provider and pressure reference level as the future hourly periods).
+/// Never picks a future period (`t > now`), so imminent changes into the next
+/// hour are never compared against themselves.
 fn current_hour_pressure_at_now(
     periods: &[HourlyForecastPeriod],
     now: DateTime<Utc>,
 ) -> Option<f64> {
     let max_past = Duration::minutes(90);
-    let max_future = Duration::minutes(30);
     periods
         .iter()
         .filter_map(|p| {
             let mb = to_mb(p.pressure_mb, p.pressure_in)?;
-            let signed = p.start_time.with_timezone(&Utc) - now;
-            if signed < -max_past || signed > max_future {
+            let age = now - p.start_time.with_timezone(&Utc);
+            if age < Duration::zero() || age > max_past {
                 return None;
             }
-            Some((signed.abs(), mb))
+            Some((age, mb))
         })
-        .min_by_key(|(delta, _)| *delta)
+        .min_by_key(|(age, _)| *age)
         .map(|(_, mb)| mb)
 }
 
@@ -1049,5 +1050,28 @@ mod tests {
         // ignored stale cached reading.
         let live = weather_with_hourly(loc, Some(1012.0), &[], now() + Duration::minutes(30));
         assert!(step(&mut t, &live, &s, now() + Duration::minutes(30)).is_none());
+    }
+
+    #[test]
+    fn late_in_hour_uses_current_hour_not_next_hour_as_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = PressureAlertTracker::new(RuntimeState::open(dir.path()));
+        let s = settings(true);
+        let loc = location("Chicago", Some("US"));
+
+        // Forecast starts on the hour (14:00 = 1015, 15:00 = 1010, 16:00 = 1010).
+        // Checking at 14:40 must use 14:00 as baseline, not 15:00.
+        let hour_start = now();
+        let late_now = hour_start + Duration::minutes(40);
+        let w = weather_with_hourly(
+            loc,
+            Some(1015.0),
+            &[(0, 1015.0), (1, 1010.0), (2, 1010.0)],
+            hour_start,
+        );
+        let ev = step(&mut t, &w, &s, late_now).expect("imminent drop into next hour should alert");
+        assert_eq!(ev.direction, PressureDirection::Falling);
+        assert_eq!(ev.from_mb, 1015.0);
+        assert_eq!(ev.to_mb, 1010.0);
     }
 }
