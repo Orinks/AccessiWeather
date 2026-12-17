@@ -477,7 +477,7 @@ impl PressureAlertTracker {
         settings: &AppSettings,
         now: DateTime<Utc>,
     ) -> Option<PressureAlertEvent> {
-        if !settings.pressure_change_alerts_enabled {
+        if !settings.pressure_change_alerts_enabled || weather.stale_since.is_some() {
             return None;
         }
 
@@ -1032,5 +1032,22 @@ mod tests {
         let ev = triggered.expect("24h observed drop should trigger after >48 samples");
         assert_eq!(ev.direction, PressureDirection::Falling);
         assert_eq!(ev.source, PressureChangeSource::Observed);
+    }
+
+    #[test]
+    fn stale_cached_weather_is_ignored_and_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = PressureAlertTracker::new(RuntimeState::open(dir.path()));
+        let s = settings(true);
+        let loc = location("Seattle", Some("US"));
+
+        let mut cached = weather_with_hourly(loc.clone(), Some(1020.0), &[], now());
+        cached.stale_since = Some((now() - Duration::hours(6)).fixed_offset());
+        assert!(step(&mut t, &cached, &s, now()).is_none());
+
+        // A live reading 30 minutes later at 1012.0 must not compare against the
+        // ignored stale cached reading.
+        let live = weather_with_hourly(loc, Some(1012.0), &[], now() + Duration::minutes(30));
+        assert!(step(&mut t, &live, &s, now() + Duration::minutes(30)).is_none());
     }
 }
