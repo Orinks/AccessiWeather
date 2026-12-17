@@ -56,18 +56,25 @@ pub(crate) fn refresh_weather_async(force_refresh: bool) {
         fetch_all_locations_data();
         return;
     }
-    let (location, locations, client, products) = {
+    let (location, locations, client, products, iem_flags) = {
         let mut st = state.borrow_mut();
         if st.is_updating && !force_refresh {
             tracing::debug!("Already updating, skipping refresh");
             return;
         }
         st.is_updating = true;
+        let s = &st.config.settings;
         (
             st.config.current_location.clone(),
             st.config.locations.clone(),
             st.client.clone(),
             st.products.clone(),
+            (
+                s.notify_spc_mcd,
+                s.notify_wpc_mpd,
+                s.notify_spc_outlook_upgrade,
+                s.notify_wpc_ero_upgrade,
+            ),
         )
     };
     let generation = FETCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -89,6 +96,13 @@ pub(crate) fn refresh_weather_async(force_refresh: bool) {
         // Warm AFD/HWO/SPS/SRF/CLI first so the notification checks run on
         // the display update find them cached.
         products.pre_warm_location(&location);
+        products.pre_warm_iem_notifications(
+            &location,
+            iem_flags.0,
+            iem_flags.1,
+            iem_flags.2,
+            iem_flags.3,
+        );
         post_to_ui(move || on_weather_data_received(weather_data, true));
         if !force_refresh {
             pre_warm_other_locations(&client, &products, &location, &locations);

@@ -73,6 +73,28 @@ fn repeat_calls_within_ttl_hit_cache() {
 }
 
 #[test]
+fn forecaster_notes_refetches_when_weather_observes_a_newer_discussion() {
+    let http = Arc::new(office_products(FixtureClient::new(), "AFD", "RAH"));
+    let (service, _) = clocked(http.clone());
+    let location = raleigh();
+    let tab = FORECASTER_TABS
+        .iter()
+        .find(|tab| tab.product_type == "AFD")
+        .unwrap();
+    let product = tabs::load_tab(&service, &location, tab, None).unwrap();
+    let cached_issuance = product.first().unwrap().issuance_time.unwrap();
+    let url = format!("{NWS}/products/types/AFD");
+
+    service.invalidate_older_discussion("RAH", cached_issuance);
+    tabs::load_tab(&service, &location, tab, None).unwrap();
+    assert_eq!(count(&http, &url), 1);
+
+    service.invalidate_older_discussion("RAH", cached_issuance + Duration::minutes(1));
+    tabs::load_tab(&service, &location, tab, None).unwrap();
+    assert_eq!(count(&http, &url), 2);
+}
+
+#[test]
 fn per_type_ttl_keeps_afd_but_refetches_sps() {
     let http = FixtureClient::new();
     let http = Arc::new(office_products(

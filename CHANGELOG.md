@@ -5,10 +5,27 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
+- You can now opt in to notifications for SPC Mesoscale Discussions, WPC Precipitation Discussions, and SPC/WPC outlook upgrades on desktop and iOS.
+- On iOS, Forecaster Notes now checks coordinate-based SPC convective and WPC excessive rainfall risk outlooks, watches, and mesoscale discussions for your exact location.
+- Forecaster Notes and National Products on desktop and iOS now include all local NWS office discussions and national center discussions from WPC, CPC, SPC, NHC, and OPC.
+- On iOS, Default, Classic Default, and Nature Sounds packs are now bundled and used by default for alert, event, and lifecycle notifications.
 - In Settings, Audio, choose how scheduled readings speak and preview the system voice, rate, and pitch before saving.
+- Pick a sound card in Settings, Audio, and notification sounds, NOAA Weather Radio, and SAPI5 scheduled readings all play through it.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
+- NOAA Weather Radio has an Open on Broadcastify button that opens the feed page for 123 transmitters, including ones the app can't play, like Winston-Salem.
 
 ### Fixed
+- The NOAA Weather Radio dialog now opens big enough to show Show unavailable stations and every button without resizing.
+- On iOS, VoiceOver no longer lands on dimmed Switch Location, Refresh, Edit, or Clear toolbar buttons when inactive, and now reads UV safety tips and aviation METAR/TAF messages.
+- On iOS, previewing a sound pack in Settings now plays the same alert sample sound as the desktop app.
+- On iOS, tapping a Forecast Discussion, Hazardous Weather Outlook, or Special Weather Statement notification now opens Forecaster Notes immediately without flashing or focusing the main Weather screen first.
+- On iOS, tapping a Forecast Discussion or weather alert notification no longer crashes and opens the discussion directly.
+- On iOS, custom sound-pack notification clips now play reliably when the phone is locked or right after updating.
+- Desktop notifications identify changed NWS alerts, including marine alerts, as updates and stay quiet on unchanged reissues for locations already notified.
+- Desktop forecast discussion notifications no longer wait for a full weather refresh.
+- Switching locations on desktop no longer repeats forecast discussion notifications from cached forecasts.
+- On iOS, weather alert notifications now sync right away when you change settings or locations and keep alerting while moving within the same zone.
 - Show unavailable stations still lists NOAA Weather Radio transmitters when the online stream directory can't load.
 - VoiceOver now reads the empty-search error when you click Search in Add Location.
 - The Weather Assistant delays its welcome so NVDA’s initial dialog focus does not interrupt it.

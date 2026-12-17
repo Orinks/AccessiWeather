@@ -11,7 +11,7 @@ use aw_core::settings::AppSettings;
 use chrono::{DateTime, FixedOffset, Utc};
 use regex::Regex;
 
-use super::NotificationEventManager;
+use super::{NotificationEvent, NotificationEventManager};
 use crate::activation::ActivationRequest;
 use crate::py;
 use crate::Toast;
@@ -61,6 +61,14 @@ pub struct CachedProducts<'a> {
     /// The first cached `iem_text_product:CLI:{station}:latest` among the
     /// location's daily-climate station candidates.
     pub daily_climate: Option<&'a TextProduct>,
+    /// Cached active SPC Mesoscale Discussions for the location.
+    pub spc_mcd: Option<&'a TextProduct>,
+    /// Cached active WPC Mesoscale Precipitation Discussions for the location.
+    pub wpc_mpd: Option<&'a TextProduct>,
+    /// Cached Day 1 SPC Convective Outlook for the location.
+    pub spc_outlook: Option<&'a TextProduct>,
+    /// Cached Day 1 WPC Excessive Rainfall Outlook for the location.
+    pub wpc_ero: Option<&'a TextProduct>,
 }
 
 /// What `process_notification_events` produced, in Python's order.
@@ -71,6 +79,29 @@ pub struct EventDispatch {
 }
 
 impl EventDispatch {
+    fn push_weather_event(
+        &mut self,
+        event: &NotificationEvent,
+        settings: &AppSettings,
+        suppress_startup: bool,
+    ) {
+        let activation = if event.event_type == "discussion_update" {
+            if suppress_startup {
+                return;
+            }
+            ActivationRequest::discussion()
+        } else {
+            ActivationRequest::generic_fallback()
+        };
+        self.push(
+            &event.title,
+            &event.message,
+            &event.sound_event,
+            settings.sound_enabled,
+            activation,
+        );
+    }
+
     fn push(
         &mut self,
         title: &str,
@@ -97,6 +128,20 @@ impl EventDispatch {
     }
 }
 
+pub fn process_discussion_poll(
+    manager: &mut NotificationEventManager,
+    weather_data: &WeatherData,
+    settings: &AppSettings,
+    suppress_startup: bool,
+    now: DateTime<Utc>,
+) -> EventDispatch {
+    let mut out = EventDispatch::default();
+    if let Some(event) = manager.check_polled_discussion(weather_data, settings, now) {
+        out.push_weather_event(&event, settings, suppress_startup);
+    }
+    out
+}
+
 /// `process_notification_events`, run after each full weather refresh.
 /// `suppress_startup` is the window's `_suppress_startup_text_product_notifications`
 /// flag (true until the first run): the first discussion/HWO/SPS/CLI
@@ -120,7 +165,11 @@ pub fn process_notification_events(
         || settings.notify_precipitation_likelihood
         || settings.notify_hwo_update
         || settings.notify_sps_issued
-        || settings.notify_daily_climate_report_update;
+        || settings.notify_daily_climate_report_update
+        || settings.notify_spc_mcd
+        || settings.notify_wpc_mpd
+        || settings.notify_spc_outlook_upgrade
+        || settings.notify_wpc_ero_upgrade;
     if !any_enabled {
         return out;
     }
@@ -131,10 +180,7 @@ pub fn process_notification_events(
     let now_utc = now.with_timezone(&Utc);
     let suppress = *suppress_startup;
 
-    let mut events = manager.check_for_events(weather_data, settings, &location.name, now);
-    if suppress {
-        events.retain(|e| e.event_type != "discussion_update");
-    }
+    let events = manager.check_for_events(weather_data, settings, &location.name, now);
 
     let has_cwa = location
         .cwa_office
@@ -191,23 +237,31 @@ pub fn process_notification_events(
             }
         }
     }
+    for event in [
+        manager.check_spc_mcd(location, products.spc_mcd, settings, now_utc),
+        manager.check_wpc_mpd(location, products.wpc_mpd, settings, now_utc),
+        manager.check_spc_outlook_upgrade(location, products.spc_outlook, settings, now_utc),
+        manager.check_wpc_ero_upgrade(location, products.wpc_ero, settings, now_utc),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !suppress {
+            out.push(
+                &event.title,
+                &event.message,
+                &event.sound_event,
+                settings.sound_enabled,
+                ActivationRequest::generic_fallback(),
+            );
+        }
+    }
     if suppress {
         *suppress_startup = false;
     }
 
     for event in events {
-        let activation = if event.event_type == "discussion_update" {
-            ActivationRequest::discussion()
-        } else {
-            ActivationRequest::generic_fallback()
-        };
-        out.push(
-            &event.title,
-            &event.message,
-            &event.sound_event,
-            settings.sound_enabled,
-            activation,
-        );
+        out.push_weather_event(&event, settings, suppress);
     }
     out
 }

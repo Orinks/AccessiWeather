@@ -301,10 +301,16 @@ impl StationAvailabilityService {
                     } else {
                         ""
                     };
+                    let broadcastify =
+                        if crate::broadcastify::feed_page_url(&station.call_sign).is_some() {
+                            ", on Broadcastify"
+                        } else {
+                            ""
+                        };
                     entries.push(StationAvailabilityEntry {
                         station: station.clone(),
                         available: false,
-                        label: format!("{label} - {status}{degraded}"),
+                        label: format!("{label} - {status}{degraded}{broadcastify}"),
                         unavailable_reason: Some(reason.into()),
                     });
                 }

@@ -49,6 +49,7 @@ enum Op {
     PreferEnabled(bool),
     FavoriteLabel(String),
     FavoriteEnabled(bool),
+    BroadcastifyEnabled(bool),
     Volume(u32),
     Status(String),
     /// Something was shown or hidden (`finder_panel.Layout()`).
@@ -122,6 +123,11 @@ fn plan(shown: &DialogView, view: &DialogView) -> Vec<Op> {
         prefer_enabled => Op::PreferEnabled,
         favorite_label => Op::FavoriteLabel,
         favorite_enabled => Op::FavoriteEnabled,
+    );
+    if shown.broadcastify_url.is_some() != view.broadcastify_url.is_some() {
+        ops.push(Op::BroadcastifyEnabled(view.broadcastify_url.is_some()));
+    }
+    diff!(
         volume => Op::Volume,
         status => Op::Status,
     );
@@ -153,6 +159,7 @@ fn created_view(view: &DialogView) -> DialogView {
         prefer_enabled: false,
         favorite_label: labels::FAVORITE.into(),
         favorite_enabled: false,
+        broadcastify_url: None,
         volume: 100,
         status: "Ready".into(),
         ..view.clone()
@@ -181,6 +188,7 @@ struct Widgets {
     next_stream: Button,
     prefer: Button,
     favorite: Button,
+    broadcastify: Button,
     volume: Slider,
     status: StaticText,
 }
@@ -319,6 +327,7 @@ fn apply(w: &Widgets, op: Op) {
         Op::PreferEnabled(enabled) => w.prefer.enable(enabled),
         Op::FavoriteLabel(label) => w.favorite.set_label(&label),
         Op::FavoriteEnabled(enabled) => w.favorite.enable(enabled),
+        Op::BroadcastifyEnabled(enabled) => w.broadcastify.enable(enabled),
         Op::Volume(value) => w.volume.set_value(value as i32),
         Op::Status(text) => w.status.set_label(&text),
         Op::Layout => w.panel.layout(),
@@ -356,7 +365,6 @@ fn strings(items: &[&str]) -> Vec<String> {
 fn build(parent: &Frame, v: &DialogView) -> Widgets {
     let dialog = Dialog::builder(parent, DIALOG_TITLE)
         .with_style(DialogStyle::DefaultDialogStyle | DialogStyle::ResizeBorder)
-        .with_size(450, 350)
         .build();
     let panel = Panel::builder(&dialog).build();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
@@ -426,6 +434,7 @@ fn build(parent: &Frame, v: &DialogView) -> Widgets {
     let next_stream = button(labels::TRY_NEXT_STREAM, v.next_stream_enabled);
     let prefer = button(labels::SET_AS_PREFERRED, v.prefer_enabled);
     let favorite = button(&v.favorite_label, v.favorite_enabled);
+    let broadcastify = button(labels::OPEN_ON_BROADCASTIFY, v.broadcastify_url.is_some());
     sizer.add_sizer(&buttons, 0, row, 10);
 
     sizer.add(&label(labels::VOLUME), 0, row, 10);
@@ -454,6 +463,9 @@ fn build(parent: &Frame, v: &DialogView) -> Widgets {
     let dialog_sizer = BoxSizer::builder(Orientation::Vertical).build();
     dialog_sizer.add(&panel, 1, SizerFlag::Expand, 0);
     dialog.set_sizer(dialog_sizer, true);
+    // Grow to fit every control; the old fixed 450x350 clipped the buttons.
+    dialog.set_min_size(Size::new(450, -1));
+    dialog.fit();
 
     let w = Widgets {
         dialog,
@@ -472,6 +484,7 @@ fn build(parent: &Frame, v: &DialogView) -> Widgets {
         next_stream,
         prefer,
         favorite,
+        broadcastify,
         volume,
         status,
     };
@@ -555,6 +568,20 @@ fn bind(w: &Widgets, find: Button, clear: Button, close: Button) {
         .on_click(|_| with_open(|o| o.model.set_preferred()));
     w.favorite
         .on_click(|_| with_open(|o| o.model.toggle_favorite()));
+    w.broadcastify.on_click(|_| {
+        with_open(|o| {
+            if let Some(url) = o.model.view().broadcastify_url {
+                if !super::settings_actions::open_url(&url) {
+                    message_box(
+                        &o.w.dialog,
+                        &format!("Couldn't open your web browser. The feed is at {url}"),
+                        labels::OPEN_ON_BROADCASTIFY,
+                        MessageDialogStyle::OK | MessageDialogStyle::IconWarning,
+                    );
+                }
+            }
+        })
+    });
     w.volume.on_slider(|e| {
         let value = e.get_value().clamp(0, 100) as u32;
         with_open(|o| {
@@ -603,6 +630,7 @@ mod tests {
             prefer_enabled: false,
             favorite_label: labels::FAVORITE.into(),
             favorite_enabled: true,
+            broadcastify_url: None,
             volume: 100,
             status: "Ready".into(),
         }
@@ -748,6 +776,21 @@ mod tests {
                 Op::Status("Playing: AAA11 (stream 1 of 2)".into()),
             ]
         );
+    }
+
+    #[test]
+    fn broadcastify_button_follows_whether_the_station_has_a_feed() {
+        let linked = DialogView {
+            broadcastify_url: Some("https://www.broadcastify.com/listen/feed/1".into()),
+            ..loaded()
+        };
+        assert_eq!(plan(&loaded(), &linked), [Op::BroadcastifyEnabled(true)]);
+        let other_feed = DialogView {
+            broadcastify_url: Some("https://www.broadcastify.com/listen/feed/2".into()),
+            ..loaded()
+        };
+        assert_eq!(plan(&linked, &other_feed), []);
+        assert_eq!(plan(&linked, &loaded()), [Op::BroadcastifyEnabled(false)]);
     }
 
     #[test]

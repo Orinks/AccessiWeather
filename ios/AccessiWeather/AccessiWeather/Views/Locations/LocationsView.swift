@@ -86,10 +86,11 @@ struct LocationsView: View {
             }
             .navigationTitle("Locations")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
-                        .disabled(locationStore.locations.isEmpty)
-                        .accessibilityHint("Reorder or delete saved locations")
+                if !locationStore.locations.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        EditButton()
+                            .accessibilityHint("Reorder or delete saved locations")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

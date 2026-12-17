@@ -6,6 +6,7 @@ struct NationalProductsView: View {
     @EnvironmentObject private var settings: SettingsStore
 
     @State private var selected: NationalProduct = .wpcShortRange
+    @State private var showOffSeason = false
     @State private var text: String?
     @State private var errorMessage: String?
     @State private var isLoading = false
@@ -13,26 +14,43 @@ struct NationalProductsView: View {
     @State private var summaryError: String?
     @State private var isSummarizing = false
 
+    private var visibleCenters: [NationalProductCenter] {
+        NationalProductCenter.allCases.filter { center in
+            !center.products(includeOffSeason: showOffSeason).isEmpty
+        }
+    }
+
     var body: some View {
         List {
             Section {
-                Picker("Product", selection: $selected) {
-                    ForEach(NationalProduct.allCases) { product in
-                        Text(product.label).tag(product)
+                Picker("Discussion", selection: $selected) {
+                    ForEach(visibleCenters) { center in
+                        Section(center.title) {
+                            ForEach(center.products(includeOffSeason: showOffSeason)) { product in
+                                Text(product.label).tag(product)
+                            }
+                        }
                     }
                 }
+                .pickerStyle(.menu)
+                Toggle("Show Off-Season Discussions", isOn: $showOffSeason)
+                    .onChange(of: showOffSeason) { _, showAll in
+                        if !showAll, !selected.isInSeason() {
+                            selected = .wpcShortRange
+                        }
+                    }
             } header: {
-                SectionHeader("National Product")
+                SectionHeader("National Discussion")
             }
 
             if isLoading {
                 ProgressView("Loading \(selected.label)…")
                     .accessibilityElement(children: .combine)
             } else if let errorMessage {
-                ContentUnavailableView(
-                    "Product Unavailable",
+                EmptyStateView(
+                    title: "Product Unavailable",
                     systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage)
+                    description: errorMessage
                 )
             } else if let text {
                 if let summary {

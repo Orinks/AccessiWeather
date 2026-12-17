@@ -47,6 +47,19 @@ impl AlertAggregator {
 
         let mut groups: Vec<Vec<WeatherAlert>> = Vec::new();
         for alert in all {
+            if alert.is_nws() && !alert.is_nws_cancellation() {
+                let key = alert.notification_key();
+                if let Some(previous) = groups
+                    .iter_mut()
+                    .flatten()
+                    .find(|a| a.is_nws() && !a.is_nws_cancellation() && a.notification_key() == key)
+                {
+                    if alert.sent.or(alert.effective) >= previous.sent.or(previous.effective) {
+                        *previous = alert;
+                    }
+                    continue;
+                }
+            }
             match groups.iter_mut().find(|g| self.is_duplicate(&alert, &g[0])) {
                 Some(group) => group.push(alert),
                 None => groups.push(vec![alert]),
@@ -58,6 +71,9 @@ impl AlertAggregator {
     }
 
     fn is_duplicate(&self, a: &WeatherAlert, b: &WeatherAlert) -> bool {
+        if a.is_nws_cancellation() || b.is_nws_cancellation() {
+            return false;
+        }
         if a.event != b.event || !areas_overlap(&a.areas, &b.areas) {
             return false;
         }
@@ -164,6 +180,8 @@ fn merge_duplicate_alerts(mut group: Vec<WeatherAlert>) -> WeatherAlert {
         areas: areas.into_iter().collect(),
         id: base.id.clone(),
         source: merged_source,
+        references: base.references.clone(),
+        reference_sent_times: base.reference_sent_times.clone(),
         ..WeatherAlert::new("", "")
     }
 }

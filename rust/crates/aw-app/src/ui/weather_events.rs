@@ -21,7 +21,8 @@ use aw_core::model::EnvironmentalConditions;
 use aw_core::model::{Location, TextProduct, WeatherAlert, WeatherData};
 use aw_core::settings::AppSettings;
 use aw_notify::events::window::{
-    process_notification_events, CachedProducts, EventCenterEntry, EVENT_TOAST_TIMEOUT_SECONDS,
+    process_discussion_poll, process_notification_events, CachedProducts, EventCenterEntry,
+    EventDispatch, EVENT_TOAST_TIMEOUT_SECONDS,
 };
 use aw_notify::{
     sound, AirQualityAlertTracker, AlertDispatch, AlertManager, AlertNotificationSystem,
@@ -45,8 +46,8 @@ pub(crate) enum WeatherUpdate<'a> {
     },
     /// `on_notification_event_data_received`: the 60 s lightweight poll
     /// (`WeatherClient::get_notification_event_data`, which also owns the
-    /// minutely polling cadence and the NWS cancel confirmation). Only
-    /// alerts and their lifecycle changes are processed here.
+    /// minutely polling cadence and the NWS cancel confirmation). Processes
+    /// alerts, their lifecycle changes, and the selected location's discussion.
     EventPoll { weather_data: &'a WeatherData },
     /// Alerts for the other saved locations, polled with `EventPoll` when
     /// `alert_notifications_all_locations` is on. Each carries the
@@ -215,7 +216,9 @@ impl Notifications {
                 "[notify-ui] full refresh scheduling alert processing for {} active alert(s)",
                 alerts.active(now_utc).len()
             );
-            let dispatch = self.alerts.process_and_notify(alerts, now_utc);
+            let dispatch =
+                self.alerts
+                    .process_and_notify_at(alerts, Some(&weather_data.location), now_utc);
             self.deliver_alerts(sinks, dispatch);
         }
         // SPS statements already shown as alerts are not repeated.
@@ -234,12 +237,7 @@ impl Notifications {
             &mut self.suppress_startup,
             now,
         );
-        for entry in &events.event_center {
-            sinks.event_center(entry);
-        }
-        for toast in &events.toasts {
-            self.send(sinks, toast);
-        }
+        self.deliver_events(sinks, events);
         let location_name = location.map_or(weather_data.location.name.as_str(), |l| &l.name);
         self.check_air_quality(
             sinks,
@@ -252,11 +250,22 @@ impl Notifications {
         }
     }
 
+    fn deliver_events(&self, sinks: &mut dyn Sinks, events: EventDispatch) {
+        for entry in &events.event_center {
+            sinks.event_center(entry);
+        }
+        for toast in &events.toasts {
+            self.send(sinks, toast);
+        }
+    }
+
     /// `on_notification_event_data_received`.
     pub(crate) fn event_poll(
         &mut self,
         sinks: &mut dyn Sinks,
         weather_data: &WeatherData,
+        settings: &AppSettings,
+        location: Option<&Location>,
         now: DateTime<Utc>,
     ) {
         if let Some(alerts) = weather_data.alerts.as_ref().filter(|a| a.has_alerts()) {
@@ -267,6 +276,21 @@ impl Notifications {
         }
         let dispatch = self.alerts.on_event_poll(weather_data, now);
         self.deliver_alerts(sinks, dispatch);
+        if location.is_some_and(|location| {
+            let polled = &weather_data.location;
+            location.name == polled.name
+                && location.latitude == polled.latitude
+                && location.longitude == polled.longitude
+        }) {
+            let events = process_discussion_poll(
+                &mut self.events,
+                weather_data,
+                settings,
+                self.suppress_startup,
+                now,
+            );
+            self.deliver_events(sinks, events);
+        }
     }
 
     /// Air quality alert for one location: an Event Center line, then the
@@ -401,6 +425,15 @@ fn with_notifications<R>(app: &AppContext, f: impl FnOnce(&mut Notifications) ->
     })
 }
 
+fn invalidate_cached_discussion(products: &ForecastProductService, weather_data: &WeatherData) {
+    if let (Some(office), Some(issuance)) = (
+        weather_data.location.cwa_office.as_deref(),
+        weather_data.discussion_issuance_time,
+    ) {
+        products.invalidate_older_discussion(office, issuance);
+    }
+}
+
 /// The text products the refresh pre-warmed for the current location
 /// (`_check_hwo_from_cache`, `_check_sps_from_cache`,
 /// `_check_daily_climate_from_cache`).
@@ -409,6 +442,10 @@ struct CachedTextProducts {
     hwo: Option<ProductResult>,
     sps: Option<Vec<TextProduct>>,
     daily_climate: Option<TextProduct>,
+    spc_mcd: Option<TextProduct>,
+    wpc_mpd: Option<TextProduct>,
+    spc_outlook: Option<TextProduct>,
+    wpc_ero: Option<TextProduct>,
 }
 
 impl CachedTextProducts {
@@ -417,6 +454,8 @@ impl CachedTextProducts {
             return Self::default();
         };
         let cwa = location.cwa_office.as_deref().filter(|c| !c.is_empty());
+        let lat = location.latitude;
+        let lon = location.longitude;
         Self {
             hwo: cwa.and_then(|c| service.peek("HWO", c)),
             sps: cwa
@@ -425,6 +464,10 @@ impl CachedTextProducts {
             daily_climate: ForecastProductService::daily_climate_station_candidates(location)
                 .iter()
                 .find_map(|station| service.peek_daily_climate_report(station)),
+            spc_mcd: service.peek_iem_spc_mcds(lat, lon),
+            wpc_mpd: service.peek_iem_wpc_mpds(lat, lon),
+            spc_outlook: service.peek_iem_spc_outlook(lat, lon),
+            wpc_ero: service.peek_iem_wpc_outlook(lat, lon),
         }
     }
 
@@ -433,6 +476,10 @@ impl CachedTextProducts {
             hwo: self.hwo.as_ref().and_then(ProductResult::first),
             sps: self.sps.as_deref(),
             daily_climate: self.daily_climate.as_ref(),
+            spc_mcd: self.spc_mcd.as_ref(),
+            wpc_mpd: self.wpc_mpd.as_ref(),
+            spc_outlook: self.spc_outlook.as_ref(),
+            wpc_ero: self.wpc_ero.as_ref(),
         }
     }
 }
@@ -492,6 +539,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             play_refresh_sound,
         } => {
             tracing::debug!("Weather shown for {location_name}");
+            invalidate_cached_discussion(&app.products, weather_data);
             let products = CachedTextProducts::peek(&app.products, app.location.as_ref());
             with_notifications(&app, |n| {
                 n.displayed(
@@ -506,8 +554,15 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             });
         }
         WeatherUpdate::EventPoll { weather_data } => {
+            invalidate_cached_discussion(&app.products, weather_data);
             with_notifications(&app, |n| {
-                n.event_poll(&mut AppSinks, weather_data, Utc::now())
+                n.event_poll(
+                    &mut AppSinks,
+                    weather_data,
+                    &app.settings,
+                    app.location.as_ref(),
+                    Utc::now(),
+                )
             });
         }
         WeatherUpdate::OtherLocationsPoll { polls } => {
@@ -634,6 +689,7 @@ mod tests {
             daily_climate: stations
                 .iter()
                 .find_map(|s| one(&step["cli_cache"][s.as_str().unwrap()])),
+            ..CachedTextProducts::default()
         }
     }
 
@@ -682,7 +738,13 @@ mod tests {
                             time(&expected["local_now"]),
                         );
                     }
-                    "poll" => n.event_poll(&mut rec, &from(&step["weather"]), now),
+                    "poll" => n.event_poll(
+                        &mut rec,
+                        &from(&step["weather"]),
+                        &settings,
+                        Some(&home),
+                        now,
+                    ),
                     "error" => window_sound(&mut rec, &settings, "fetch_error"),
                     "climate_dialog" => n.daily_climate_from_dialog(
                         &mut rec,
@@ -705,6 +767,189 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nws_reissues_share_notification_state_across_poll_and_refresh() {
+        use aw_core::alert_lifecycle::diff_alerts;
+        use aw_core::model::WeatherAlerts;
+
+        let location = Location::new("Home", 39.0, -75.0);
+        let start: DateTime<Utc> = "2026-10-20T14:00:00Z".parse().unwrap();
+        let later = start + chrono::Duration::minutes(10);
+        let settings = AppSettings::default();
+        for (changed, poll_first) in [(true, true), (true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut notifications =
+                Notifications::new(RuntimeState::open(dir.path()), &settings, None, start);
+            let mut original = WeatherAlert::new("Flood Watch", "Initial description");
+            original.id = Some("https://api.weather.gov/alerts/urn:a".into());
+            original.source = Some("NWS".into());
+            original.severity = "Moderate".into();
+            original.event = Some("Flood Watch".into());
+            original.sent = Some(start.fixed_offset());
+            original.expires = Some((later + chrono::Duration::hours(1)).fixed_offset());
+            let initial = WeatherAlerts {
+                alerts: vec![original.clone()],
+            };
+            let mut data = WeatherData::new(location.clone());
+            let display = |n: &mut Notifications,
+                           rec: &mut Recorded,
+                           data: &WeatherData,
+                           now: DateTime<Utc>| {
+                n.displayed(
+                    rec,
+                    data,
+                    &settings,
+                    Some(&location),
+                    CachedProducts::default(),
+                    false,
+                    now.fixed_offset(),
+                );
+            };
+            let poll = |n: &mut Notifications,
+                        rec: &mut Recorded,
+                        data: &WeatherData,
+                        now: DateTime<Utc>| {
+                n.event_poll(rec, data, &settings, Some(&location), now);
+            };
+            data.alerts = Some(initial.clone());
+            let mut rec = Recorded::default();
+            display(&mut notifications, &mut rec, &data, start);
+            assert_eq!(rec.toasts.len(), 1);
+            rec.toasts.clear();
+
+            let mut update = original;
+            update.id = Some("urn:b".into());
+            update.message_type = Some("Update".into());
+            update.sent = Some(later.fixed_offset());
+            update.references = vec!["urn:a".into()];
+            update
+                .reference_sent_times
+                .insert("urn:a".into(), start.fixed_offset());
+            update.expires = update
+                .expires
+                .map(|time| time + chrono::Duration::minutes(15));
+            if changed {
+                update.description = "Changed description".into();
+            }
+            data.alerts = Some(WeatherAlerts {
+                alerts: vec![update],
+            });
+            let diff = diff_alerts(Some(&initial), data.alerts.as_ref(), None, later);
+            assert!(diff.new_alerts.is_empty());
+            assert_eq!(diff.updated_alerts.len(), usize::from(changed));
+            assert!(diff.extended_alerts.is_empty());
+            data.alert_lifecycle_diff = Some(diff);
+            if poll_first {
+                poll(&mut notifications, &mut rec, &data, later);
+                display(&mut notifications, &mut rec, &data, later);
+            } else {
+                display(&mut notifications, &mut rec, &data, later);
+                poll(&mut notifications, &mut rec, &data, later);
+            }
+            assert_eq!(rec.toasts.len(), usize::from(changed));
+            if changed {
+                assert_eq!(rec.toasts[0]["title"], "UPDATED MODERATE: Flood Watch");
+                assert_eq!(
+                    rec.toasts[0]["activation_arguments"],
+                    "accessiweather-toast:kind=alert_details&alert_id=urn%3Ab"
+                );
+            }
+            let previous = data.alerts.clone();
+            let cancellation = &mut data.alerts.as_mut().unwrap().alerts[0];
+            cancellation.id = Some("urn:cancel".into());
+            cancellation.message_type = Some("Cancel".into());
+            cancellation.description = "Cancelled".into();
+            let cancelled = ["urn:b".into()].into_iter().collect();
+            let cancel_time = later + chrono::Duration::minutes(10);
+            data.alert_lifecycle_diff = Some(diff_alerts(
+                previous.as_ref(),
+                data.alerts.as_ref(),
+                Some(&cancelled),
+                cancel_time,
+            ));
+            rec.toasts.clear();
+            poll(&mut notifications, &mut rec, &data, cancel_time);
+            assert_eq!(rec.toasts.len(), 1);
+            assert_eq!(rec.toasts[0]["title"], "CANCELLED: Flood Watch");
+        }
+    }
+
+    #[test]
+    fn discussion_poll_notifies_before_full_refresh_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = AppSettings {
+            notify_discussion_update: true,
+            sound_enabled: false,
+            ..AppSettings::default()
+        };
+        let location = Location::new("Home", 39.0, -75.0);
+        let first: DateTime<FixedOffset> = "2026-10-20T14:35:00+00:00".parse().unwrap();
+        let mut n = Notifications::new(
+            RuntimeState::open(dir.path()),
+            &settings,
+            None,
+            first.with_timezone(&Utc),
+        );
+        let mut rec = Recorded::default();
+        let mut data = WeatherData::new(location.clone());
+        data.discussion_issuance_time = Some(first);
+        data.discussion = Some("Initial forecast discussion.".into());
+        n.displayed(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            CachedProducts::default(),
+            false,
+            first,
+        );
+        assert!(rec.toasts.is_empty());
+        assert!(rec.event_center.is_empty());
+
+        let next = first + chrono::Duration::minutes(1);
+        data.discussion_issuance_time = Some(next);
+        data.discussion = Some("An updated forecast discussion.".into());
+        settings.notify_discussion_update = false;
+        n.event_poll(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            next.with_timezone(&Utc),
+        );
+        assert!(rec.toasts.is_empty());
+        assert!(rec.event_center.is_empty());
+
+        settings.notify_discussion_update = true;
+        n.event_poll(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            next.with_timezone(&Utc),
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.toasts[0]["title"], "Forecast Discussion Updated");
+        assert_eq!(rec.toasts[0]["sound_event"], "discussion_update");
+        assert_eq!(rec.event_center.len(), 1);
+        assert_eq!(
+            rec.event_center[0]["category"],
+            "Forecast Discussion Updated"
+        );
+
+        n.displayed(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&location),
+            CachedProducts::default(),
+            false,
+            next + chrono::Duration::minutes(1),
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.event_center.len(), 1);
     }
 
     fn poor_air(location: &str) -> WeatherData {
@@ -809,6 +1054,57 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_reissue_notifies_newly_affected_saved_location_once() {
+        use aw_core::model::WeatherAlerts;
+
+        let dir = tempfile::tempdir().unwrap();
+        let now: DateTime<Utc> = "2026-10-20T14:00:00Z".parse().unwrap();
+        let settings = AppSettings {
+            alert_notifications_all_locations: true,
+            ..Default::default()
+        };
+        let mut notifications =
+            Notifications::new(RuntimeState::open(dir.path()), &settings, None, now);
+        let mut original = WeatherAlert::new("Flood Watch", "Flooding possible");
+        original.id = Some("urn:a".into());
+        original.source = Some("NWS".into());
+        original.event = Some("Flood Watch".into());
+        original.severity = "Moderate".into();
+        original.sent = Some(now.fixed_offset());
+        let home = Location::new("Home", 39.0, -75.0);
+        let mut data = WeatherData::new(home.clone());
+        data.alerts = Some(WeatherAlerts {
+            alerts: vec![original.clone()],
+        });
+        let mut rec = Recorded::default();
+        notifications.event_poll(&mut rec, &data, &settings, Some(&home), now);
+        assert_eq!(rec.toasts.len(), 1);
+
+        let later = now + chrono::Duration::minutes(10);
+        let mut notifications =
+            Notifications::new(RuntimeState::open(dir.path()), &settings, None, later);
+        let mut reissue = original;
+        reissue.id = Some("urn:b".into());
+        reissue.references = vec!["urn:a".into()];
+        reissue.sent = Some(later.fixed_offset());
+        data.alerts = Some(WeatherAlerts {
+            alerts: vec![reissue],
+        });
+        rec.toasts.clear();
+        notifications.event_poll(&mut rec, &data, &settings, Some(&home), later);
+        assert!(rec.toasts.is_empty());
+        data.location = Location::new("Work", 40.0, -75.0);
+        notifications.other_locations_poll(&mut rec, std::slice::from_ref(&data), later);
+        notifications.other_locations_poll(
+            &mut rec,
+            &[data],
+            later + chrono::Duration::minutes(10),
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.toasts[0]["title"], "Work: MODERATE ALERT: Flood Watch");
+    }
+
+    #[test]
     fn other_locations_poll_names_the_location_and_skips_auto_tune() {
         // "session" step 2: a poll issues a Tornado Warning with auto-tune.
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -842,6 +1138,8 @@ mod tests {
         n.event_poll(
             &mut Recorded::default(),
             &from(&steps[1]["weather"]),
+            &settings,
+            location.as_ref(),
             poll_now,
         );
 

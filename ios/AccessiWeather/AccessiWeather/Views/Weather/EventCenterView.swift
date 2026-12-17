@@ -33,16 +33,17 @@ struct EventCenterView: View {
         .navigationTitle("Event Center")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingClearConfirmation = true
-                } label: {
-                    Image(systemName: "trash")
+            if !model.eventLog.entries.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingClearConfirmation = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel("Clear")
+                    .accessibilityHint("Removes all saved events")
                 }
-                .foregroundStyle(.primary)
-                .disabled(model.eventLog.entries.isEmpty)
-                .accessibilityLabel("Clear")
-                .accessibilityHint("Removes all saved events")
             }
         }
         .confirmationDialog(

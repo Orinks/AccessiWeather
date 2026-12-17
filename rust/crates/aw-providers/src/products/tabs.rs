@@ -5,9 +5,10 @@
 //! dialogs themselves are UI work.
 
 use aw_core::model::{Location, TextProduct};
-use chrono::Local;
+use chrono::{DateTime, Datelike, Local, Utc};
 
 use super::iem::AfosQuery;
+use super::national::is_hurricane_season;
 use super::py::splitlines;
 use super::service::{ForecastProductService, PiratePayload};
 use super::{ProductError, ProductResult};
@@ -71,10 +72,20 @@ const fn office_tab(product_type: &'static str, label: &'static str) -> ProductT
 }
 
 /// `ForecastProductsDialog._TABS`, in notebook order.
-pub const FORECASTER_TABS: [ProductTab; 10] = [
+pub const FORECASTER_TABS: [ProductTab; 20] = [
     office_tab("AFD", "Area Forecast Discussion"),
     office_tab("HWO", "Hazardous Weather Outlook"),
     office_tab("SPS", "Special Weather Statement"),
+    office_tab("NOW", "Short Term Forecast"),
+    office_tab("RWS", "Regional Weather Summary"),
+    office_tab("PNS", "Public Information Statement"),
+    office_tab("LSR", "Local Storm Report"),
+    office_tab("FWF", "Fire Weather Forecast"),
+    office_tab("ESF", "Hydrologic Outlook"),
+    office_tab("CWF", "Coastal Waters Forecast"),
+    office_tab("MWS", "Marine Weather Statement"),
+    office_tab("HLS", "Hurricane Local Statement"),
+    office_tab("DGT", "Drought Information Statement"),
     tab("SURF", "Surf/Beach Conditions", LoaderKind::SurfConditions),
     tab("CLI", "Daily Climate Report", LoaderKind::DailyClimate),
     tab(
@@ -107,18 +118,73 @@ pub const FORECASTER_TABS: [ProductTab; 10] = [
 /// `NationalProductsDialog._TABS`: AFOS product id and tab label. Every
 /// national tab uses `cwa_office = "IEM"`, location name "National", and
 /// only the first autoloads.
-pub const NATIONAL_TABS: [(&str, &str); 10] = [
+pub const NATIONAL_TABS: [(&str, &str); 30] = [
+    // Weather Prediction Center (WPC)
     ("PMDSPD", "WPC Short Range"),
     ("PMDEPD", "WPC Medium Range"),
     ("PMDET4", "WPC Extended"),
     ("QPFPFD", "WPC QPF Discussion"),
+    ("QPFERD", "WPC Excessive Rainfall"),
+    ("QPFHSD", "WPC Heavy Snow & Icing"),
+    ("FFGMPD", "WPC Mesoscale Precipitation"),
+    ("PMDCA", "WPC Tropical/Caribbean"),
+    ("PMDSA", "WPC South America"),
+    // Climate Prediction Center (CPC)
     ("PMDMRD", "CPC Outlook"),
-    ("TWOAT", "NHC Atlantic Outlook"),
-    ("TWOEP", "NHC East Pacific Outlook"),
+    ("PMDTHR", "CPC U.S. Hazards"),
+    ("PMD30D", "CPC 30-Day Outlook"),
+    ("PMD90D", "CPC 90-Day Outlook"),
+    // Storm Prediction Center (SPC)
     ("SWODY1", "SPC Day 1 Outlook"),
     ("SWODY2", "SPC Day 2 Outlook"),
     ("SWODY3", "SPC Day 3 Outlook"),
+    ("SWOD48", "SPC Day 4-8 Outlook"),
+    ("SWOMCD", "SPC Mesoscale Discussion"),
+    ("PWOSPC", "SPC Public Severe Outlook"),
+    ("FWDDY1", "SPC Day 1 Fire Weather"),
+    ("FWDDY2", "SPC Day 2 Fire Weather"),
+    ("FWDD38", "SPC Day 3-8 Fire Weather"),
+    // National Hurricane Center (NHC)
+    ("TWOAT", "NHC Atlantic Outlook"),
+    ("TWOEP", "NHC East Pacific Outlook"),
+    ("TWOCP", "NHC Central Pacific Outlook"),
+    ("TWDAT", "NHC Atlantic Discussion"),
+    ("TWDEP", "NHC East Pacific Discussion"),
+    // Ocean Prediction Center (OPC)
+    ("HSFAT1", "OPC Atlantic High Seas"),
+    ("HSFEP1", "OPC Pacific High Seas"),
+    // National Water Center (NWC)
+    ("AHDNWC", "NWC Area Hydrologic Discussion"),
 ];
+
+/// Whether a local or national product is seasonally active on `now` (UTC).
+/// - Atlantic & Central Pacific hurricane products (`HLS`, `TWOAT`, `TWOCP`): June 1–November 30.
+/// - East Pacific Tropical Weather Outlook (`TWOEP`): May 15–November 30.
+/// - WPC Heavy Snow & Icing (`QPFHSD`): September 15–May 15.
+/// - Tropical Weather Discussions (`TWDAT`, `TWDEP`) and all other products are issued year-round.
+pub fn is_product_in_season(product_type: &str, now: DateTime<Utc>) -> bool {
+    let (month, day) = (now.month(), now.day());
+    match product_type {
+        "HLS" | "TWOAT" | "TWOCP" => is_hurricane_season(now),
+        "TWOEP" => (month == 5 && day >= 15) || (6..=11).contains(&month),
+        "QPFHSD" => {
+            (month == 9 && day >= 15) || month >= 10 || month <= 4 || (month == 5 && day <= 15)
+        }
+        _ => true,
+    }
+}
+
+/// National Products tabs visible on `now`, or all tabs when `show_all` is true.
+pub fn national_tabs_for_date(
+    now: DateTime<Utc>,
+    show_all: bool,
+) -> Vec<(&'static str, &'static str)> {
+    NATIONAL_TABS
+        .iter()
+        .copied()
+        .filter(|(id, _)| show_all || is_product_in_season(id, now))
+        .collect()
+}
 
 /// Load the latest national AFOS product for a National Products tab.
 pub fn load_national_tab(
@@ -141,6 +207,17 @@ pub struct TabPlan {
 /// Tabs for a location: the ones created immediately, and the point-based
 /// IEM tabs to check in the background (added only if active).
 pub fn forecaster_tabs(location: &Location) -> (Vec<TabPlan>, Vec<ProductTab>) {
+    forecaster_tabs_for_date(location, Utc::now(), true)
+}
+
+/// Season-aware tab plan for a location. When `show_all` is false, off-season
+/// products (such as Hurricane Local Statements outside June-November) are
+/// omitted.
+pub fn forecaster_tabs_for_date(
+    location: &Location,
+    now: DateTime<Utc>,
+    show_all: bool,
+) -> (Vec<TabPlan>, Vec<ProductTab>) {
     let has_cwa = location
         .cwa_office
         .as_deref()
@@ -148,6 +225,9 @@ pub fn forecaster_tabs(location: &Location) -> (Vec<TabPlan>, Vec<ProductTab>) {
     let mut initial: Vec<TabPlan> = Vec::new();
     let mut pending = Vec::new();
     for tab in FORECASTER_TABS {
+        if !show_all && !is_product_in_season(tab.product_type, now) {
+            continue;
+        }
         if tab.requires_cwa && !has_cwa {
             continue;
         }
@@ -295,6 +375,14 @@ pub fn product_full_name(product_type: &str) -> Option<&'static str> {
         "AFD" => "Area Forecast Discussion",
         "HWO" => "Hazardous Weather Outlook",
         "SPS" => "Special Weather Statement",
+        "NOW" => "Short Term Forecast",
+        "RWS" => "Regional Weather Summary",
+        "FWF" => "Fire Weather Forecast",
+        "ESF" => "Hydrologic Outlook",
+        "CWF" => "Coastal Waters Forecast",
+        "MWS" => "Marine Weather Statement",
+        "HLS" => "Hurricane Local Statement",
+        "DGT" => "Drought Information Statement",
         "SRF" => "Official NWS Surf Zone Forecast",
         "SURF" | "SURF_CONDITIONS" => "Surf/Beach Conditions",
         "LSR" => "Local Storm Report",
@@ -309,11 +397,31 @@ pub fn product_full_name(product_type: &str) -> Option<&'static str> {
         "PMDEPD" => "WPC Medium Range Discussion (Weather Prediction Center)",
         "PMDET4" => "WPC Extended Discussion (Weather Prediction Center)",
         "QPFPFD" => "WPC Quantitative Precipitation Discussion (Weather Prediction Center)",
+        "QPFERD" => "WPC Excessive Rainfall Discussion (Weather Prediction Center)",
+        "QPFHSD" => "WPC Heavy Snow and Icing Discussion (Weather Prediction Center)",
+        "FFGMPD" => "WPC Mesoscale Precipitation Discussion (Weather Prediction Center)",
+        "PMDCA" => "WPC Tropical and Caribbean Discussion (Weather Prediction Center)",
+        "PMDSA" => "WPC South America Forecast Discussion (Weather Prediction Center)",
         "PMDMRD" => "CPC 6-10 and 8-14 Day Outlook (Climate Prediction Center)",
+        "PMDTHR" => "CPC U.S. Hazards Outlook Discussion (Climate Prediction Center)",
+        "PMD30D" => "CPC 30-Day Outlook Discussion (Climate Prediction Center)",
+        "PMD90D" => "CPC 90-Day Outlook Discussion (Climate Prediction Center)",
         "TWOAT" => "NHC Atlantic Tropical Weather Outlook (National Hurricane Center)",
         "TWOEP" => "NHC East Pacific Tropical Weather Outlook (National Hurricane Center)",
+        "TWOCP" => "NHC Central Pacific Tropical Weather Outlook (National Hurricane Center)",
+        "TWDAT" => "NHC Atlantic Tropical Weather Discussion (National Hurricane Center)",
+        "TWDEP" => "NHC East Pacific Tropical Weather Discussion (National Hurricane Center)",
         "SWODY2" => "SPC Day 2 Convective Outlook (Storm Prediction Center)",
         "SWODY3" => "SPC Day 3 Convective Outlook (Storm Prediction Center)",
+        "SWOD48" => "SPC Day 4-8 Severe Weather Outlook (Storm Prediction Center)",
+        "SWOMCD" => "SPC Mesoscale Discussion (Storm Prediction Center)",
+        "PWOSPC" => "SPC Public Severe Weather Outlook (Storm Prediction Center)",
+        "FWDDY1" => "SPC Day 1 Fire Weather Outlook (Storm Prediction Center)",
+        "FWDDY2" => "SPC Day 2 Fire Weather Outlook (Storm Prediction Center)",
+        "FWDD38" => "SPC Day 3-8 Fire Weather Outlook (Storm Prediction Center)",
+        "HSFAT1" => "OPC Atlantic High Seas Forecast (Ocean Prediction Center)",
+        "HSFEP1" => "OPC Pacific High Seas Forecast (Ocean Prediction Center)",
+        "AHDNWC" => "NWC Area Hydrologic Discussion (National Water Center)",
         _ => return None,
     })
 }
@@ -359,12 +467,36 @@ pub fn empty_copy(product_type: &str, cwa_office: Option<&str>) -> String {
         "PMDEPD" => "WPC Medium Range Discussion is not currently available.".into(),
         "PMDET4" => "WPC Extended Discussion is not currently available.".into(),
         "QPFPFD" => "WPC Quantitative Precipitation Discussion is not currently available.".into(),
+        "QPFERD" => "WPC Excessive Rainfall Discussion is not currently available.".into(),
+        "QPFHSD" => "WPC Heavy Snow and Icing Discussion is not currently available.".into(),
+        "FFGMPD" => "WPC Mesoscale Precipitation Discussion is not currently available.".into(),
+        "PMDCA" => "WPC Tropical and Caribbean Discussion is not currently available.".into(),
+        "PMDSA" => "WPC South America Forecast Discussion is not currently available.".into(),
         "PMDMRD" => "CPC 6-10 and 8-14 Day Outlook is not currently available.".into(),
+        "PMDTHR" => "CPC U.S. Hazards Outlook Discussion is not currently available.".into(),
+        "PMD30D" => "CPC 30-Day Outlook Discussion is not currently available.".into(),
+        "PMD90D" => "CPC 90-Day Outlook Discussion is not currently available.".into(),
         "TWOAT" => "NHC Atlantic Tropical Weather Outlook is not currently available.".into(),
         "TWOEP" => "NHC East Pacific Tropical Weather Outlook is not currently available.".into(),
+        "TWOCP" => {
+            "NHC Central Pacific Tropical Weather Outlook is not currently available.".into()
+        }
+        "TWDAT" => "NHC Atlantic Tropical Weather Discussion is not currently available.".into(),
+        "TWDEP" => {
+            "NHC East Pacific Tropical Weather Discussion is not currently available.".into()
+        }
         "SWODY1" => "SPC Day 1 Convective Outlook is not currently available.".into(),
         "SWODY2" => "SPC Day 2 Convective Outlook is not currently available.".into(),
         "SWODY3" => "SPC Day 3 Convective Outlook is not currently available.".into(),
+        "SWOD48" => "SPC Day 4-8 Severe Weather Outlook is not currently available.".into(),
+        "SWOMCD" => "SPC Mesoscale Discussion is not currently available.".into(),
+        "PWOSPC" => "SPC Public Severe Weather Outlook is not currently available.".into(),
+        "FWDDY1" => "SPC Day 1 Fire Weather Outlook is not currently available.".into(),
+        "FWDDY2" => "SPC Day 2 Fire Weather Outlook is not currently available.".into(),
+        "FWDD38" => "SPC Day 3-8 Fire Weather Outlook is not currently available.".into(),
+        "HSFAT1" => "OPC Atlantic High Seas Forecast is not currently available.".into(),
+        "HSFEP1" => "OPC Pacific High Seas Forecast is not currently available.".into(),
+        "AHDNWC" => "NWC Area Hydrologic Discussion is not currently available.".into(),
         other => format!("{other} not currently available for {office}."),
     }
 }

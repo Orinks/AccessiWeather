@@ -46,13 +46,15 @@ struct WeatherAssistantView: View {
                 }
                 .disabled(assistant.isThinking || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityHint("Sends your question to Weather Assistant")
-                Button(role: .destructive) {
-                    assistant.clear()
-                    AccessibilityNotification.Announcement("Conversation cleared").post()
-                } label: {
-                    Label("Clear Conversation", systemImage: "trash")
+                if !assistant.entries.isEmpty {
+                    Button(role: .destructive) {
+                        assistant.clear()
+                        AccessibilityNotification.Announcement("Conversation cleared").post()
+                    } label: {
+                        Label("Clear Conversation", systemImage: "trash")
+                    }
+                    .disabled(assistant.isThinking)
                 }
-                .disabled(assistant.isThinking)
             } header: {
                 SectionHeader("Ask")
             }

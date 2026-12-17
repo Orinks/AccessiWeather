@@ -1622,35 +1622,8 @@
         "state": null
       },
       {
-        "sent": 5,
+        "sent": 3,
         "toasts": [
-          {
-            "title": "UPDATED MODERATE: Flood Watch",
-            "message": "Expected action may be required.\n\nFlood Watch in effect\n\nFlood Watch description.\n\nAreas: Test County\n\nExpires: Oct 30 6:00 PM",
-            "timeout": 15,
-            "sound_event": null,
-            "sound_candidates": [
-              "alert_updated",
-              "moderate",
-              "alert",
-              "notify"
-            ],
-            "play_sound": true,
-            "activation_arguments": "accessiweather-toast:kind=alert_details&alert_id=a1"
-          },
-          {
-            "title": "ESCALATED SEVERE: Flood Watch",
-            "message": "Expected action may be required.\n\nFlood Watch upgraded\n\nFlood Watch description.\n\nAreas: Test County\n\nExpires: Oct 30 6:00 PM",
-            "timeout": 15,
-            "sound_event": null,
-            "sound_candidates": [
-              "severe",
-              "alert",
-              "notify"
-            ],
-            "play_sound": true,
-            "activation_arguments": "accessiweather-toast:kind=alert_details&alert_id=a1"
-          },
           {
             "title": "MINOR ALERT: Frost Advisory",
             "message": "Immediate action may be required.\n\nFrost Advisory in effect\n\nFrost Advisory description.\n\nAreas: Test County\n\nExpires: Oct 30 6:00 PM",
@@ -1840,22 +1813,7 @@
       },
       {
         "sent": null,
-        "toasts": [
-          {
-            "title": "UPDATED EXTREME: Tornado Warning",
-            "message": "Immediate action may be required.\n\nTornado Warning in effect\n\nTornado Warning description, updated with a much longer text Tornado Warning description, updated wi...\n\nAreas: A, B and 2 more\n\nExpires: Oct 30 6:00 PM",
-            "timeout": 15,
-            "sound_event": null,
-            "sound_candidates": [
-              "alert_updated",
-              "extreme",
-              "alert",
-              "notify"
-            ],
-            "play_sound": true,
-            "activation_arguments": "accessiweather-toast:kind=alert_details&alert_id=a2"
-          }
-        ],
+        "toasts": [],
         "popups": [],
         "radio": [],
         "tokens": 9.0,

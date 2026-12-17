@@ -48,11 +48,13 @@ struct SettingsDialog {
     form: RefCell<SettingsForm>,
     /// `_pw_key_cleared` and friends, in `GUARDED_API_KEYS` order: the user
     /// edited that key field since the last load.
-    cleared: [Cell<bool>; 5],
+    cleared: [Cell<bool>; 7],
     /// `_loaded_tab_values`.
     loaded_values: RefCell<Option<Map<String, Value>>>,
     speech_preview: RefCell<Option<SystemReadingVoice>>,
     speech_voices: RefCell<Vec<ScheduledVoice>>,
+    /// The saved id behind each Output device entry after "System default".
+    output_devices: RefCell<Vec<String>>,
 }
 
 const SPEECH_OUTPUTS: [ScheduledSpeechOutput; 3] = [
@@ -137,6 +139,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         loaded_values: RefCell::new(None),
         speech_preview: RefCell::new(None),
         speech_voices: RefCell::new(Vec::new()),
+        output_devices: RefCell::new(Vec::new()),
     });
     d.load_settings();
     d.bind(ok, cancel);
@@ -147,6 +150,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
     DIALOG.with(|slot| *slot.borrow_mut() = Some(d.clone()));
     let saved = d.dialog.show_modal() == ID_OK;
     d.stop_speech_preview();
+    d.use_saved_output_device();
     DIALOG.with(|slot| slot.borrow_mut().take());
     d.dialog.destroy();
     saved
@@ -208,6 +212,8 @@ impl SettingsDialog {
             c.openrouter_key,
             c.venice_key,
             c.openaq_key,
+            c.google_pollen_key,
+            c.atmospore_key,
         ]
         .into_iter()
         .enumerate()
@@ -231,6 +237,18 @@ impl SettingsDialog {
         });
         c.validate_openaq_key
             .on_click(call(self, Self::on_validate_openaq_api_key));
+        c.get_google_pollen_key.on_click(|_| {
+            actions::open_url(
+                "https://console.cloud.google.com/apis/library/pollen.googleapis.com",
+            );
+        });
+        c.validate_google_pollen_key
+            .on_click(call(self, Self::on_validate_google_pollen_api_key));
+        c.get_atmospore_key.on_click(|_| {
+            actions::open_url("https://atmospore.com/account");
+        });
+        c.validate_atmospore_key
+            .on_click(call(self, Self::on_validate_atmospore_api_key));
 
         c.ai_provider.on_selection_changed(move |_| {
             c.apply_provider_visibility(c.ai_provider.get_selection().map_or(0, |i| i as usize));
@@ -316,6 +334,8 @@ impl SettingsDialog {
             self.c.push(&form);
         }
         self.load_speech(&settings.scheduled_reading_speech);
+        self.load_output_device(&settings.audio_output_device);
+        aw_audio::output::set_preferred_device(Some(&settings.audio_output_device));
         for flag in &self.cleared {
             flag.set(false);
         }
@@ -338,7 +358,63 @@ impl SettingsDialog {
             "scheduled_reading_speech".into(),
             serde_json::json!(self.collect_speech()),
         );
+        values.insert(
+            "audio_output_device".into(),
+            self.collect_output_device().into(),
+        );
         values
+    }
+
+    fn load_output_device(&self, saved: &str) {
+        let devices = aw_audio::output::output_devices();
+        let mut entries: Vec<(String, String)> =
+            devices.into_iter().map(|d| (d.id, d.name)).collect();
+        let mut choice = 0;
+        if !saved.is_empty() {
+            choice = match entries.iter().position(|(id, _)| id == saved) {
+                Some(index) => index + 1,
+                None => {
+                    entries.push((
+                        saved.to_string(),
+                        "Saved device (not connected; uses system default)".into(),
+                    ));
+                    entries.len()
+                }
+            };
+        }
+        let control = self.c.output_device;
+        control.clear();
+        control.append("System default");
+        for (_, name) in &entries {
+            control.append(name);
+        }
+        control.set_selection(choice as u32);
+        *self.output_devices.borrow_mut() = entries.into_iter().map(|(id, _)| id).collect();
+    }
+
+    /// Previews play on the device picked in the dialog, even before Save.
+    fn use_selected_output_device(&self) {
+        aw_audio::output::set_preferred_device(Some(&self.collect_output_device()));
+    }
+
+    fn use_saved_output_device(&self) {
+        let saved = self
+            .state
+            .borrow()
+            .config
+            .settings
+            .audio_output_device
+            .clone();
+        aw_audio::output::set_preferred_device(Some(&saved));
+    }
+
+    fn collect_output_device(&self) -> String {
+        self.c
+            .output_device
+            .get_selection()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| self.output_devices.borrow().get(index as usize).cloned())
+            .unwrap_or_default()
     }
 
     fn load_speech(&self, speech: &ScheduledSpeech) {
@@ -424,6 +500,7 @@ impl SettingsDialog {
     }
 
     fn on_preview_speech(&self) {
+        self.use_selected_output_device();
         let settings = self.collect_speech();
         let spoken = self
             .speech_preview
@@ -511,7 +588,7 @@ impl SettingsDialog {
         control.select_all();
     }
 
-    fn cleared_flags(&self) -> [bool; 5] {
+    fn cleared_flags(&self) -> [bool; 7] {
         std::array::from_fn(|i| self.cleared[i].get())
     }
 
@@ -1013,6 +1090,7 @@ impl SettingsDialog {
             form.sound_pack = self.c.sound_pack.get_selection().map(|i| i as usize);
             form.selected_sound_pack().to_string()
         };
+        self.use_selected_output_device();
         aw_audio::player().play_sample(&pack);
     }
 
@@ -1114,6 +1192,16 @@ impl SettingsDialog {
     fn on_validate_openaq_api_key(&self) {
         let key = self.c.openaq_key.get_value();
         self.validate_provider_key(key, "OpenAQ", actions::validate_openaq_key);
+    }
+
+    fn on_validate_google_pollen_api_key(&self) {
+        let key = self.c.google_pollen_key.get_value();
+        self.validate_provider_key(key, "Google Pollen", actions::validate_google_pollen_key);
+    }
+
+    fn on_validate_atmospore_api_key(&self) {
+        let key = self.c.atmospore_key.get_value();
+        self.validate_provider_key(key, "Atmospore", actions::validate_atmospore_key);
     }
 
     /// `_on_validate_openrouter_key` / `_on_validate_venice_key`: validate

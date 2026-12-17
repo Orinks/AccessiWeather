@@ -23,10 +23,17 @@ const RUST_ONLY_SETTINGS: &[&str] = &[
     "alert_notifications_all_locations",
     "air_quality_index",
     "openaq_api_key",
+    "pollen_source",
+    "google_pollen_api_key",
+    "atmospore_api_key",
     "air_quality_alerts_enabled",
     "air_quality_alert_threshold_us",
     "air_quality_alert_threshold_european",
     "show_local_official_readings",
+    "notify_spc_mcd",
+    "notify_wpc_mpd",
+    "notify_spc_outlook_upgrade",
+    "notify_wpc_ero_upgrade",
 ];
 
 fn rust_only_default(key: &str) -> Option<Value> {
@@ -36,11 +43,17 @@ fn rust_only_default(key: &str) -> Option<Value> {
         "location_search_country" => Some(Value::String(String::new())),
         "air_quality_index" => Some(Value::String("auto".into())),
         "openaq_api_key" => Some(Value::String(String::new())),
+        "pollen_source" => Some(Value::String("auto".into())),
+        "google_pollen_api_key" | "atmospore_api_key" => Some(Value::String(String::new())),
         "air_quality_alerts_enabled" => Some(Value::Bool(false)),
         "air_quality_alert_threshold_us" => {
             Some(Value::String("unhealthy_for_sensitive_groups".into()))
         }
         "air_quality_alert_threshold_european" => Some(Value::String("poor".into())),
+        "notify_spc_mcd"
+        | "notify_wpc_mpd"
+        | "notify_spc_outlook_upgrade"
+        | "notify_wpc_ero_upgrade" => Some(Value::Bool(false)),
         // New installs follow each location's units instead of showing both.
         "temperature_unit" => Some(Value::String("auto".into())),
         _ => None,
@@ -294,13 +307,16 @@ fn save_guard_keeps_keys_unless_cleared() {
         }
         let [pw, airnow, openrouter, venice] =
             fields.map(|f| case["cleared"][f].as_bool().unwrap());
-        // OpenAQ is Rust-only: never loaded, edited or cleared here.
-        let cleared = [pw, airnow, openrouter, venice, false];
+        // OpenAQ, Google Pollen, and Atmospore are Rust-only: never loaded, edited or cleared here.
+        let cleared = [pw, airnow, openrouter, venice, false, false, false];
         let (mut values, _) = form.collect();
         form.guard_api_keys(&mut values, cleared);
         let expected = case["saved_keys"].as_object().unwrap();
         for (setting, _) in GUARDED_API_KEYS {
-            if setting == "openaq_api_key" {
+            if matches!(
+                setting,
+                "openaq_api_key" | "google_pollen_api_key" | "atmospore_api_key"
+            ) {
                 assert_eq!(values.get(setting), Some(&Value::String(String::new())));
                 continue;
             }

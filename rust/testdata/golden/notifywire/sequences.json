@@ -1476,35 +1476,12 @@
       "sound_candidates": null,
       "play_sound": false,
       "activation_arguments": "accessiweather-toast:kind=alert_details&alert_id=flood-1"
-     },
-     {
-      "title": "UPDATED MODERATE: Flood Watch",
-      "message": "Expected action may be required.\n\nFlood Watch in effect\n\nFlood Watch description, now through Saturday.\n\nAreas: Test County\n\nExpires: Oct 30 6:00 PM",
-      "timeout": 15,
-      "sound_event": null,
-      "sound_candidates": [
-       "alert_updated",
-       "moderate",
-       "alert",
-       "notify"
-      ],
-      "play_sound": true,
-      "activation_arguments": "accessiweather-toast:kind=alert_details&alert_id=flood-1"
      }
     ],
     "sounds": [
      {
       "candidates": [
        "severe",
-       "alert",
-       "notify"
-      ],
-      "pack": "golden-missing-pack"
-     },
-     {
-      "candidates": [
-       "alert_updated",
-       "moderate",
        "alert",
        "notify"
       ],

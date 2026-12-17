@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use aw_core::model::{severity_priority, WeatherAlert, WeatherAlerts};
+use aw_core::model::{
+    normalize_nws_alert_id, severity_priority, Location, WeatherAlert, WeatherAlerts,
+};
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, Duration, DurationRound, FixedOffset, Utc};
 use serde_json::{json, Map, Value};
@@ -119,6 +121,7 @@ pub struct AlertState {
     pub last_notified: Option<DateTime<FixedOffset>>,
     pub notification_count: i64,
     pub alert_sent_time: Option<DateTime<FixedOffset>>,
+    observed_locations: BTreeSet<String>,
     /// `(content_hash, severity_priority, epoch_seconds)`.
     pub hash_history: VecDeque<(String, i64, f64)>,
 }
@@ -138,6 +141,7 @@ impl AlertState {
             last_notified: None,
             notification_count: 0,
             alert_sent_time,
+            observed_locations: BTreeSet::new(),
             hash_history: VecDeque::new(),
         };
         state.add_hash(content_hash, severity_priority, now_ts);
@@ -170,7 +174,7 @@ impl AlertState {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut state = json!({
             "alert_id": self.alert_id,
             "first_seen": py::isoformat(&self.first_seen),
             "last_notified": self.last_notified.as_ref().map(py::isoformat),
@@ -179,7 +183,11 @@ impl AlertState {
             "hash_history": self.hash_history.iter()
                 .map(|(h, p, t)| json!([h, p, t]))
                 .collect::<Vec<_>>(),
-        })
+        });
+        if !self.observed_locations.is_empty() {
+            state["observed_locations"] = json!(self.observed_locations);
+        }
+        state
     }
 
     /// `AlertState.from_dict`; `None` where Python would raise.
@@ -196,6 +204,10 @@ impl AlertState {
         };
         let last_notified = opt_time("last_notified")?;
         let alert_sent_time = opt_time("alert_sent_time")?;
+        let observed_locations = data
+            .get("observed_locations")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
         let notification_count = data
             .get("notification_count")
             .map_or(Some(0), Value::as_i64)?;
@@ -216,6 +228,7 @@ impl AlertState {
                 last_notified,
                 notification_count,
                 alert_sent_time,
+                observed_locations,
                 hash_history,
             });
         }
@@ -234,6 +247,7 @@ impl AlertState {
         );
         state.last_notified = last_notified;
         state.notification_count = notification_count;
+        state.observed_locations = observed_locations;
         Some(state)
     }
 }
@@ -434,11 +448,11 @@ impl AlertManager {
 
     /// Token bucket first, then the global cooldown. A token is spent even
     /// when the cooldown then blocks the alert, as in Python.
-    fn can_notify_now(&mut self, now: DateTime<Utc>) -> Result<(), &'static str> {
+    fn can_notify_now(&mut self, now: DateTime<Utc>, escalated: bool) -> Result<(), &'static str> {
         if !self.check_rate_limit(now) {
             return Err("rate_limit_exceeded");
         }
-        if !self.can_send_global_notification(now) {
+        if !escalated && !self.can_send_global_notification(now) {
             return Err("global_cooldown_active");
         }
         Ok(())
@@ -470,11 +484,55 @@ impl AlertManager {
         Ok(())
     }
 
+    fn alert_state_index(&mut self, alert: &WeatherAlert, key: &str) -> Option<usize> {
+        if !alert.is_nws() {
+            return self.alert_states.iter().position(|s| s.alert_id == key);
+        }
+        let message_id = alert.unique_id();
+        let matches = |state: &AlertState| {
+            let id = normalize_nws_alert_id(&state.alert_id);
+            id == key
+                || id == normalize_nws_alert_id(&message_id)
+                || alert
+                    .references
+                    .iter()
+                    .any(|reference| normalize_nws_alert_id(reference) == id)
+        };
+        let latest = self
+            .alert_states
+            .iter()
+            .filter(|s| matches(s))
+            .max_by_key(|s| (s.alert_sent_time, s.last_notified, s.alert_id == key))?;
+        if latest.alert_id == key && self.alert_states.iter().filter(|s| matches(s)).count() == 1 {
+            return self.alert_states.iter().position(|s| s.alert_id == key);
+        }
+        let mut latest = latest.clone();
+        latest.alert_id = key.to_string();
+        latest.observed_locations.extend(
+            self.alert_states
+                .iter()
+                .filter(|s| matches(s))
+                .flat_map(|s| s.observed_locations.iter().cloned()),
+        );
+        self.alert_states.retain(|s| !matches(s));
+        self.alert_states.push(latest);
+        Some(self.alert_states.len() - 1)
+    }
+
     /// `process_alerts`: the active alerts to notify about, with the reason
     /// (`new_alert`, `content_changed`, `escalation` or `fresh_alert`).
     pub fn process_alerts(
         &mut self,
         alerts: &WeatherAlerts,
+        now: DateTime<Utc>,
+    ) -> Vec<(WeatherAlert, &'static str)> {
+        self.process_alerts_at(alerts, None, now)
+    }
+
+    pub(crate) fn process_alerts_at(
+        &mut self,
+        alerts: &WeatherAlerts,
+        location: Option<&Location>,
         now: DateTime<Utc>,
     ) -> Vec<(WeatherAlert, &'static str)> {
         self.ensure_state_loaded(now);
@@ -483,27 +541,55 @@ impl AlertManager {
         }
         let now_fixed = now.fixed_offset();
         let now_ts = epoch_seconds(now);
-        let active = alerts.active(now);
+        let location = location.map(|l| format!("{:.4},{:.4}", l.latitude, l.longitude));
+        let active: Vec<_> = alerts
+            .active(now)
+            .into_iter()
+            .filter(|alert| !alert.is_nws_cancellation())
+            .collect();
+        let mut latest_nws = std::collections::HashMap::new();
+        for (i, alert) in active
+            .iter()
+            .enumerate()
+            .filter(|(_, alert)| alert.is_nws())
+        {
+            let sent = alert.sent.or(alert.effective);
+            let latest = latest_nws
+                .entry(alert.notification_key())
+                .or_insert((i, sent));
+            if sent > latest.1 {
+                *latest = (i, sent);
+            }
+        }
         let mut to_send: Vec<(WeatherAlert, &'static str)> = Vec::new();
 
-        for alert in &active {
-            let alert_id = alert.unique_id();
+        for (i, alert) in active.iter().enumerate() {
+            let alert_id = alert.notification_key();
+            if latest_nws
+                .get(&alert_id)
+                .is_some_and(|(latest, _)| *latest != i)
+            {
+                continue;
+            }
             let content_hash = alert.content_hash();
             let priority = i64::from(alert.severity_priority());
             let sent_time = alert.sent.or(alert.effective);
+            let location = location.as_deref().filter(|_| alert.is_nws());
 
             if let Err(reason) = self.passes_static_filters(alert, now) {
                 tracing::info!("[alertmgr] Skipping alert {alert_id:?}: {reason}");
                 continue;
             }
 
-            let existing = self
-                .alert_states
-                .iter()
-                .position(|s| s.alert_id == alert_id);
+            let existing = self.alert_state_index(alert, &alert_id);
+            if alert.is_nws() && existing.is_some_and(|i| {
+                matches!((sent_time, self.alert_states[i].alert_sent_time), (Some(sent), Some(last)) if sent < last)
+            }) {
+                continue;
+            }
             match existing {
                 None => {
-                    if let Err(reason) = self.can_notify_now(now) {
+                    if let Err(reason) = self.can_notify_now(now, false) {
                         tracing::info!("[alertmgr] Skipping new alert {alert_id:?}: {reason}");
                         continue;
                     }
@@ -518,12 +604,12 @@ impl AlertManager {
                     to_send.push(((*alert).clone(), REASON_NEW_ALERT));
                 }
                 Some(i) if self.alert_states[i].has_changed(&content_hash) => {
-                    if let Err(reason) = self.can_notify_now(now) {
+                    let escalated = self.alert_states[i].is_escalated(priority);
+                    if let Err(reason) = self.can_notify_now(now, escalated) {
                         tracing::info!("[alertmgr] Skipping changed alert {alert_id:?}: {reason}");
                         continue;
                     }
                     let state = &mut self.alert_states[i];
-                    let escalated = state.is_escalated(priority);
                     state.add_hash(content_hash, priority, now_ts);
                     if sent_time.is_some() && sent_time != state.alert_sent_time {
                         state.alert_sent_time = sent_time;
@@ -536,9 +622,27 @@ impl AlertManager {
                     to_send.push(((*alert).clone(), reason));
                 }
                 Some(i) => {
+                    if alert.is_nws() && !alert.references.is_empty() {
+                        let state = &self.alert_states[i];
+                        if location.is_some_and(|loc| {
+                            !state.observed_locations.is_empty()
+                                && !state.observed_locations.contains(loc)
+                        }) {
+                            if let Err(reason) = self.can_notify_now(now, false) {
+                                tracing::info!("[alertmgr] Skipping alert {alert_id:?} for newly affected location: {reason}");
+                                continue;
+                            }
+                            to_send.push(((*alert).clone(), REASON_NEW_ALERT));
+                        }
+                        let state = &mut self.alert_states[i];
+                        if sent_time > state.alert_sent_time {
+                            state.alert_sent_time = sent_time;
+                        }
+                        continue;
+                    }
                     let never_notified = self.alert_states[i].last_notified.is_none();
                     if self.is_alert_fresh(sent_time, now) && never_notified {
-                        if let Err(reason) = self.can_notify_now(now) {
+                        if let Err(reason) = self.can_notify_now(now, false) {
                             tracing::info!(
                                 "[alertmgr] Skipping fresh alert {alert_id:?}: {reason}"
                             );
@@ -551,8 +655,11 @@ impl AlertManager {
         }
 
         for (alert, _) in &to_send {
-            let id = alert.unique_id();
+            let id = alert.notification_key();
             if let Some(state) = self.alert_states.iter_mut().find(|s| s.alert_id == id) {
+                if let Some(location) = location.as_deref().filter(|_| alert.is_nws()) {
+                    state.observed_locations.insert(location.to_string());
+                }
                 state.last_notified = Some(now_fixed);
                 state.notification_count += 1;
             }
@@ -623,6 +730,97 @@ mod tests {
     }
 
     #[test]
+    fn migrates_legacy_message_ids_to_the_reference_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-01-20T19:00:00Z");
+        let later = now + Duration::minutes(10);
+        let mut original = alert(
+            "https://api.weather.gov/alerts/urn:a",
+            "Severe",
+            "Flood Warning",
+            now,
+        );
+        original.sent = Some(now.fixed_offset());
+        let mut old = manager(dir.path(), now);
+        assert_eq!(
+            old.process_alerts(
+                &WeatherAlerts {
+                    alerts: vec![original.clone()]
+                },
+                now
+            )
+            .len(),
+            1
+        );
+        let mut update = original;
+        update.id = Some("urn:b".into());
+        update.source = Some("NWS".into());
+        update.references = vec!["urn:a".into()];
+        update.sent = Some(later.fixed_offset());
+        let mut reloaded = manager(dir.path(), later);
+        assert!(reloaded
+            .process_alerts(
+                &WeatherAlerts {
+                    alerts: vec![update]
+                },
+                later
+            )
+            .is_empty());
+        assert_eq!(reloaded.alert_states.len(), 1);
+        assert_eq!(reloaded.alert_states[0].alert_id, "urn:a");
+        assert_eq!(reloaded.alert_states[0].notification_count, 1);
+    }
+
+    #[test]
+    fn legacy_alert_history_stays_unattributed_until_a_location_is_notified() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-01-20T19:00:00Z");
+        let mut original = alert(
+            "https://api.weather.gov/alerts/urn:a",
+            "Severe",
+            "Flood Warning",
+            now,
+        );
+        original.sent = Some(now.fixed_offset());
+        let mut legacy = manager(dir.path(), now);
+        let original = WeatherAlerts {
+            alerts: vec![original],
+        };
+        assert_eq!(legacy.process_alerts(&original, now).len(), 1);
+
+        let selected = Location::new("Selected", 39.0, -75.0);
+        let previously_notified = Location::new("Previously notified", 40.0, -75.0);
+        let later = now + Duration::minutes(10);
+        let mut reissue = original;
+        reissue.alerts[0].source = Some("NWS".into());
+        reissue.alerts[0].id = Some("urn:b".into());
+        reissue.alerts[0].references = vec!["urn:a".into()];
+        reissue.alerts[0].sent = Some(later.fixed_offset());
+        let mut migrated = manager(dir.path(), later);
+        assert!(migrated
+            .process_alerts_at(&reissue, Some(&selected), later)
+            .is_empty());
+        assert_eq!(migrated.alert_states[0].alert_id, "urn:a");
+        assert!(migrated.alert_states[0].observed_locations.is_empty());
+
+        let later = later + Duration::minutes(10);
+        let mut restarted = manager(dir.path(), later);
+        assert!(restarted
+            .process_alerts_at(&reissue, Some(&previously_notified), later)
+            .is_empty());
+        assert_eq!(restarted.alert_states[0].notification_count, 1);
+        assert!(restarted.alert_states[0].observed_locations.is_empty());
+
+        reissue.alerts[0]
+            .description
+            .push_str(" Road closures expected.");
+        let sent = restarted.process_alerts_at(&reissue, Some(&selected), later);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, REASON_CONTENT_CHANGED);
+        assert_eq!(restarted.alert_states[0].observed_locations.len(), 1);
+    }
+
+    #[test]
     fn lowest_checked_severity_is_the_minimum() {
         let mut s = AppSettings::default();
         assert_eq!(
@@ -666,6 +864,35 @@ mod tests {
             s.add_hash(format!("x{i}"), 1, 3.0);
         }
         assert_eq!(s.hash_history.len(), ALERT_HISTORY_MAX_LENGTH);
+    }
+
+    #[test]
+    fn escalation_during_global_cooldown_is_sent_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-09-25T12:00:00Z");
+        let later = now + Duration::minutes(1);
+        let mut original = alert("a", "Moderate", "Flood Warning", now);
+        original.source = Some("NWS".into());
+        original.sent = Some(now.fixed_offset());
+        let mut updated = original.clone();
+        updated.id = Some("b".into());
+        updated.references = vec!["a".into()];
+        updated.severity = "Severe".into();
+        updated.sent = Some(later.fixed_offset());
+        updated.expires = Some((later + Duration::minutes(1)).fixed_offset());
+        let mut manager = manager(dir.path(), now);
+        let initial = WeatherAlerts {
+            alerts: vec![original],
+        };
+        let changed = WeatherAlerts {
+            alerts: vec![updated],
+        };
+        assert_eq!(manager.process_alerts(&initial, now).len(), 1);
+        assert!(!manager.can_send_global_notification(later));
+        let sent = manager.process_alerts(&changed, later);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, REASON_ESCALATION);
+        assert!(manager.process_alerts(&changed, later).is_empty());
     }
 
     #[test]

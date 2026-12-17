@@ -24,6 +24,10 @@ final class PushRegistrationTests: XCTestCase {
         let sent = try XCTUnwrap(body["events"] as? [String: Bool])
         XCTAssertEqual(sent["discussion"], true)
         XCTAssertEqual(sent["hwo"], false)
+        XCTAssertEqual(sent["spc_mcd"], false)
+        XCTAssertEqual(sent["wpc_mpd"], false)
+        XCTAssertEqual(sent["spc_outlook"], false)
+        XCTAssertEqual(sent["wpc_ero"], false)
         XCTAssertEqual(sent["precip_start"], true)
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: body))
     }
@@ -53,5 +57,30 @@ final class PushRegistrationTests: XCTestCase {
             events: events, pirateWeatherKey: "", locations: many
         )
         XCTAssertEqual((body["locations"] as? [Any])?.count, PushRegistration.maxLocations)
+    }
+
+    func testPushSettingsKeepEventsEnabledWhenAlertsAreOff() throws {
+        let suite = "PushRegistrationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = SettingsStore(defaults: defaults)
+        settings.alertNotificationsEnabled = false
+        settings.alertsForAllLocations = true
+        settings.notifyDiscussionUpdates = true
+        settings.notifyUnknown = true
+
+        let home = SavedLocation(name: "Home", latitude: 40, longitude: -74)
+        let work = SavedLocation(name: "Work", latitude: 41, longitude: -75)
+
+        XCTAssertTrue(settings.anyNotificationsEnabled)
+        XCTAssertEqual(settings.pushSeverities, [])
+        XCTAssertFalse(settings.pushNotifyUnknown)
+        XCTAssertEqual(settings.pushLocations(all: [home, work], selected: home).map(\.id), [home.id])
+
+        settings.alertNotificationsEnabled = true
+        XCTAssertEqual(settings.pushSeverities, ["extreme", "severe", "moderate"])
+        XCTAssertTrue(settings.pushNotifyUnknown)
+        XCTAssertEqual(settings.pushLocations(all: [home, work], selected: home).map(\.id), [home.id, work.id])
     }
 }

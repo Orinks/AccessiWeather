@@ -43,4 +43,21 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.buttons["Cancel"].exists)
         app.buttons["Cancel"].tap()
     }
+
+    func testInactiveToolbarControlsAreHiddenWhenNotApplicable() {
+        let app = XCUIApplication()
+        app.launchArguments.append("-skipNotificationPrompt")
+        app.launch()
+
+        // With 0 or 1 saved locations, Switch Location should not appear dimmed in the Weather toolbar.
+        XCTAssertTrue(app.tabBars.buttons["Weather"].waitForExistence(timeout: 5))
+        if app.staticTexts["No Locations Yet"].exists {
+            XCTAssertFalse(app.navigationBars.buttons["Switch Location"].exists, "Switch Location must be hidden when fewer than 2 locations exist")
+            XCTAssertFalse(app.navigationBars.buttons["Refresh"].exists, "Refresh must be hidden when no location is selected")
+
+            app.tabBars.buttons["Locations"].tap()
+            XCTAssertTrue(app.navigationBars.buttons["Add Location"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.navigationBars.buttons["Edit"].exists, "Edit must be hidden when no locations are saved")
+        }
+    }
 }

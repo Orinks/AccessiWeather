@@ -26,8 +26,10 @@ struct WeatherView: View {
                 RadioView(radio: model.radio, directory: model.radioStations)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    locationMenu
+                if locationStore.locations.count >= 2 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        locationMenu
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -37,14 +39,16 @@ struct WeatherView: View {
                     }
                     .accessibilityHint("Opens nearby NOAA Weather Radio stations")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await model.refresh(force: true) }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+                if model.selectedLocation != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await model.refresh(force: true) }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(model.isLoading)
+                        .accessibilityHint("Fetches the latest weather for the selected location")
                     }
-                    .disabled(model.isLoading || model.selectedLocation == nil)
-                    .accessibilityHint("Fetches the latest weather for the selected location")
                 }
             }
         }
@@ -66,7 +70,6 @@ struct WeatherView: View {
         } label: {
             Label("Switch Location", systemImage: "list.bullet")
         }
-        .disabled(locationStore.locations.count < 2)
         .accessibilityHint("Choose which saved location to show")
     }
 
@@ -127,13 +130,13 @@ struct WeatherView: View {
                 Label("Weather History", systemImage: "clock.arrow.circlepath")
             }
             .accessibilityHint("Compares current conditions with the last 7 days")
-            if let officeID = report.forecastOfficeID {
+            if report.forecastOfficeID != nil || report.location.isInUnitedStates {
                 NavigationLink {
-                    ForecasterNotesView(officeID: officeID)
+                    ForecasterNotesView(officeID: report.forecastOfficeID, location: report.location)
                 } label: {
                     Label("Forecaster Notes", systemImage: "text.book.closed")
                 }
-                .accessibilityHint("Opens the National Weather Service Area Forecast Discussion")
+                .accessibilityHint("Opens National Weather Service forecaster discussions and risk outlooks")
             }
             if model.hasOpenRouterKey {
                 NavigationLink {

@@ -65,7 +65,6 @@ struct AviationWeatherView: View {
                         metarRows(observation)
                     } else {
                         Text(weather.metarError ?? "No METAR available for \(ICAOCodeValidation.normalized(icao)).")
-                            .accessibilityElement(children: .ignore)
                     }
                 } header: {
                     SectionHeader("Current Observation (METAR)")
@@ -74,7 +73,6 @@ struct AviationWeatherView: View {
                 Section {
                     if weather.tafs.isEmpty {
                         Text(weather.tafError ?? "No TAF available for \(ICAOCodeValidation.normalized(icao)).")
-                            .accessibilityElement(children: .ignore)
                     } else {
                         ForEach(Array(weather.tafs.enumerated()), id: \.offset) { item in
                             tafRows(item.element)

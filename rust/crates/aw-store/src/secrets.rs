@@ -23,13 +23,15 @@ pub const PORTABLE_PASSPHRASE_KEY: &str = "portable_bundle_passphrase";
 pub const BUNDLE_FILE_NAMES: [&str; 2] = ["api-keys.keys", "api-keys.awkeys"];
 
 /// API keys that travel in the portable bundle.
-pub const API_KEY_NAMES: [&str; 6] = [
+pub const API_KEY_NAMES: [&str; 8] = [
     "pirate_weather_api_key",
     "airnow_api_key",
     "openrouter_api_key",
     "venice_api_key",
     "avwx_api_key",
     "openaq_api_key",
+    "google_pollen_api_key",
+    "atmospore_api_key",
 ];
 
 const BUNDLE_VERSION: i64 = 1;
@@ -79,6 +81,8 @@ pub fn api_key_mut<'a>(settings: &'a mut AppSettings, name: &str) -> Option<&'a 
         "venice_api_key" => &mut settings.venice_api_key,
         "avwx_api_key" => &mut settings.avwx_api_key,
         "openaq_api_key" => &mut settings.openaq_api_key,
+        "google_pollen_api_key" => &mut settings.google_pollen_api_key,
+        "atmospore_api_key" => &mut settings.atmospore_api_key,
         _ => return None,
     })
 }
@@ -454,6 +458,11 @@ mod tests {
             *api_key_mut(&mut settings, name).expect(name) = format!("{name}-value");
         }
         assert_eq!(settings.openaq_api_key, "openaq_api_key-value");
+        assert_eq!(
+            settings.google_pollen_api_key,
+            "google_pollen_api_key-value"
+        );
+        assert_eq!(settings.atmospore_api_key, "atmospore_api_key-value");
         assert!(api_key_mut(&mut settings, "unknown").is_none());
     }
 

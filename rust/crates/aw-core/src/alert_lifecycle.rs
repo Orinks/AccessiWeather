@@ -167,9 +167,18 @@ fn alert_is_recently_issued(
 fn active_by_id(alerts: Option<&WeatherAlerts>, now: DateTime<Utc>) -> Vec<(String, WeatherAlert)> {
     let mut out: Vec<(String, WeatherAlert)> = Vec::new();
     for alert in alerts.map(|a| a.active(now)).unwrap_or_default() {
-        let id = alert.unique_id();
+        if alert.is_nws_cancellation() {
+            continue;
+        }
+        let id = alert.notification_key();
         match out.iter_mut().find(|(existing, _)| *existing == id) {
-            Some(slot) => slot.1 = alert.clone(),
+            Some(slot)
+                if !alert.is_nws()
+                    || alert.sent.or(alert.effective) >= slot.1.sent.or(slot.1.effective) =>
+            {
+                slot.1 = alert.clone();
+            }
+            Some(_) => {}
             None => out.push((id, alert.clone())),
         }
     }
@@ -197,6 +206,11 @@ pub fn diff_alerts(
 ) -> AlertLifecycleDiff {
     let prev_map = active_by_id(previous, now);
     let curr_map = active_by_id(current, now);
+    let normalized_cancellations: HashSet<_> = confirmed_cancel_ids
+        .into_iter()
+        .flatten()
+        .map(|id| crate::model::normalize_nws_alert_id(id))
+        .collect();
     let find = |map: &[(String, WeatherAlert)], id: &str| -> Option<WeatherAlert> {
         map.iter().find(|(k, _)| k == id).map(|(_, a)| a.clone())
     };
@@ -215,7 +229,12 @@ pub fn diff_alerts(
         if find(&curr_map, id).is_some() {
             continue;
         }
-        let announce = if source_requires_cancel_confirmation(prev_alert.source.as_deref()) {
+        let announce = if prev_alert.is_nws() {
+            normalized_cancellations.contains(id.as_str())
+                || normalized_cancellations.contains(crate::model::normalize_nws_alert_id(
+                    &prev_alert.unique_id(),
+                ))
+        } else if source_requires_cancel_confirmation(prev_alert.source.as_deref()) {
             confirmed_cancel_ids.is_some_and(|ids| ids.contains(id))
         } else {
             true
@@ -250,7 +269,11 @@ pub fn diff_alerts(
         } else if content_changed || severity_changed || urgency_changed {
             diff.updated_alerts
                 .push(with_severities(AlertChangeKind::Updated));
-        } else if matches!((prev_alert.expires, alert.expires), (Some(p), Some(c)) if c > p) {
+        } else if (!alert.is_nws()
+            || crate::model::normalize_nws_alert_id(&prev_alert.unique_id())
+                == crate::model::normalize_nws_alert_id(&alert.unique_id()))
+            && matches!((prev_alert.expires, alert.expires), (Some(p), Some(c)) if c > p)
+        {
             diff.extended_alerts.push(AlertChange {
                 alert: Some(alert.clone()),
                 ..AlertChange::new(AlertChangeKind::Extended, id, alert)

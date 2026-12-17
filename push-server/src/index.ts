@@ -1,8 +1,25 @@
-import { buildPayload, chunk, contentHash, isActive, sha256Hex, type NwsAlert } from "./alerts";
+import { buildPayload, chunk, contentHash, isActive, sha256Hex, wants, type NwsAlert } from "./alerts";
 import { isDeadToken, isProviderTokenError, sendPush, signProviderToken, type ApnsEnv } from "./apns";
 import { decryptText, encryptText } from "./crypto";
-import { discussionChange, hwoChange, minutelyChange, spsChange, spsEvent, type EventPush, type ProductState } from "./events";
-import { activeAlerts, pirateForecast, pointInfo, productList, productText } from "./nws";
+import {
+  discussionChange,
+  hwoChange,
+  mcdChange,
+  minutelyChange,
+  mpdChange,
+  parseActiveMcds,
+  parseActiveMpds,
+  parseSpcOutlookRisk,
+  parseWpcEroRisk,
+  spcOutlookChange,
+  spsChange,
+  spsEvent,
+  wpcEroChange,
+  type EventPush,
+  type PendingEventPush,
+  type ProductState,
+} from "./events";
+import { activeAlerts, iemSpcMcds, iemSpcOutlook, iemWpcMpds, iemWpcOutlook, pirateForecast, pointInfo, productList, productText } from "./nws";
 import { ARRIVAL_BASELINE, planNotifications, type LocationRow, type PlannedSend, type SentRow } from "./plan";
 import { round4, validateRegistration } from "./register";
 
@@ -29,9 +46,11 @@ interface Push {
   collapseKey: string;
   expiration: number;
   onSuccess?: D1PreparedStatement;
+  onSettled?: (deliveredOrDead: boolean) => void;
 }
 
 // Per-run budgets keep each cron invocation under the free plan's 50 subrequests.
+const MAX_SUBREQUESTS = 50;
 const ZONES_PER_REQUEST = 25;
 const MAX_ALERT_REQUESTS = 10;
 const PIRATE_INTERVAL_MIN = 15;
@@ -39,10 +58,18 @@ const MAX_PIRATE_REQUESTS = 8;
 const PRODUCT_INTERVAL_MIN = 5;
 const MAX_PRODUCT_LISTS = 6;
 const MAX_PRODUCT_TEXTS = 3;
+const IEM_INTERVAL_MIN = 10;
+const MAX_IEM_REQUESTS = 3;
 const MAX_SENDS_PER_RUN = 20;
 const PROVIDER_TOKEN_TTL_MS = 45 * 60_000;
 const SENT_RETENTION_MS = 7 * 86_400_000;
 const PRODUCT_EVENTS: { [type: string]: string } = { AFD: "discussion", HWO: "hwo", SPS: "sps" };
+const IEM_EVENTS: { [type: string]: string } = {
+  SPC_MCD: "spc_mcd",
+  WPC_MPD: "wpc_mpd",
+  SPC_OUTLOOK: "spc_outlook",
+  WPC_ERO: "wpc_ero",
+};
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -105,9 +132,10 @@ async function register(request: Request, env: Env): Promise<Response> {
       rows.push({ ...prior, id: location.id, name: location.name });
     } else {
       const point = await pointInfo(env.NWS_USER_AGENT, latitude, longitude);
-      // A current location that moved notifies Extreme and Severe alerts already active where it arrived.
-      const baseline = location.current ? ARRIVAL_BASELINE : 0;
-      rows.push({ id: location.id, name: location.name, latitude, longitude, zones: point.zones.join(","), office: point.office, baselined: baseline, pw_baselined: baseline, minutely_signature: null });
+      const zones = point.zones.join(",");
+      const baselined = resolveBaseline(prior, zones, location.current);
+      const pwBaselined = location.current ? ARRIVAL_BASELINE : 0;
+      rows.push({ id: location.id, name: location.name, latitude, longitude, zones, office: point.office, baselined, pw_baselined: pwBaselined, minutely_signature: null });
     }
   }
   const pwKey = registration.pirateWeatherKey ? await encryptText(env.KEY_ENCRYPTION_KEY, registration.pirateWeatherKey) : null;
@@ -139,18 +167,71 @@ async function providerToken(env: Env, now: number): Promise<string> {
   return token;
 }
 
-function alertExpiration(alert: NwsAlert, now: number): number {
-  const end = Date.parse(alert.ends ?? alert.expires ?? "");
-  return Math.floor((Number.isNaN(end) ? now + 6 * 3_600_000 : end) / 1000);
+function sameZones(a: string, b: string): boolean {
+  const normalize = (zones: string) => zones.split(",").filter(Boolean).sort().join(",");
+  const left = normalize(a);
+  return left !== "" && left === normalize(b);
+}
+
+/** Keeps NWS baselined state when a current location moves within the same NWS zones. */
+export function resolveBaseline(
+  prior: { zones: string; baselined: number } | undefined,
+  nextZones: string,
+  isCurrent: boolean,
+): number {
+  if (prior && prior.baselined === 1 && sameZones(prior.zones, nextZones)) return 1;
+  return isCurrent ? ARRIVAL_BASELINE : 0;
+}
+
+export function spsCoveredByAlert(
+  row: Pick<LocationRow, "zones" | "severities" | "notify_unknown">,
+  byZone: Map<string, NwsAlert[]>,
+): boolean {
+  return row.zones.split(",").some((z) =>
+    (byZone.get(z) ?? []).some(
+      (a) => a.event.toLowerCase() === "special weather statement" && wants(row.severities, row.notify_unknown === 1, a.severity),
+    ),
+  );
+}
+
+export function alertExpiration(alert: NwsAlert, now: number): number {
+  const future = [alert.ends, alert.expires]
+    .filter((v): v is string => v !== null)
+    .map(Date.parse)
+    .filter((t) => !Number.isNaN(t) && t > now);
+  const end = future.length > 0 ? Math.max(...future) : now + 6 * 3_600_000;
+  return Math.floor(Math.max(end, now + 300_000) / 1000);
 }
 
 const hasEvent = (row: Row, name: string) => row.events.split(",").includes(name);
 const wantsRain = (row: Row) => hasEvent(row, "precip_start") || hasEvent(row, "precip_stop");
 
+export function eventSoundName(kind: string): string {
+  switch (kind) {
+    case "discussion_update":
+    case "spc_mcd":
+    case "wpc_mpd":
+      return "aw-discussion.caf";
+    case "hwo_update":
+    case "spc_outlook_upgrade":
+    case "wpc_ero_upgrade":
+      return "aw-severe-risk.caf";
+    case "sps_issued":
+      return "aw-alert.caf";
+    default:
+      return "aw-notify.caf";
+  }
+}
+
 export function eventPayload(event: EventPush, location: { id: string; name: string }): Record<string, unknown> {
   return {
-    aps: { alert: { title: event.title, subtitle: location.name, body: event.body(location.name) }, sound: "default", "thread-id": location.id },
+    aps: {
+      alert: { title: event.title, subtitle: location.name, body: event.body(location.name) },
+      sound: eventSoundName(event.kind),
+      "thread-id": location.id,
+    },
     locationID: location.id,
+    eventKind: event.kind,
   };
 }
 
@@ -168,6 +249,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
     .all<Row>();
   if (rows.length === 0) return;
   const minute = Math.floor(now / 60_000);
+  let subrequests = 0;
   const writes: D1PreparedStatement[] = [];
   const pushes: Push[] = [];
   const upsertSent = (r: { token: string; key: string; hash: string; severity: number }) =>
@@ -207,6 +289,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
   if (chunks.length > MAX_ALERT_REQUESTS) console.warn(`checking ${MAX_ALERT_REQUESTS} of ${chunks.length} zone batches`);
   const failedZones = new Set<string>(chunks.slice(MAX_ALERT_REQUESTS).flat());
   const checked = chunks.slice(0, MAX_ALERT_REQUESTS);
+  subrequests += checked.length;
   const results = await Promise.allSettled(checked.map((c) => activeAlerts(env.NWS_USER_AGENT, c)));
   const alerts = new Map<string, NwsAlert>();
   results.forEach((result, i) => {
@@ -235,6 +318,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
   );
   if (pirateDue.length > MAX_PIRATE_REQUESTS) console.warn(`checking ${MAX_PIRATE_REQUESTS} of ${pirateDue.length} Pirate Weather locations`);
   const pirateRows = pirateDue.slice(0, MAX_PIRATE_REQUESTS);
+  subrequests += pirateRows.length;
   const pirate = await Promise.allSettled(
     pirateRows.map(async (r) => pirateForecast(await decryptText(env.KEY_ENCRYPTION_KEY, r.pw_key!), r.latitude, r.longitude)),
   );
@@ -281,13 +365,34 @@ export async function runCheck(env: Env, now: number): Promise<void> {
     }
   }
   const duePairs = [...recipients.keys()].filter((key) => bucket(key, PRODUCT_INTERVAL_MIN) === minute % PRODUCT_INTERVAL_MIN).slice(0, MAX_PRODUCT_LISTS);
+  const iemRecipients = new Map<string, { lat: number; lon: number; rows: Row[] }>();
+  for (const row of rows) {
+    if (!row.zones) continue;
+    const pt = `pt:${row.latitude.toFixed(4)},${row.longitude.toFixed(4)}`;
+    for (const [type, name] of Object.entries(IEM_EVENTS)) {
+      if (!hasEvent(row, name)) continue;
+      const key = `${pt}|${type}`;
+      const existing = iemRecipients.get(key);
+      if (existing) existing.rows.push(row);
+      else iemRecipients.set(key, { lat: row.latitude, lon: row.longitude, rows: [row] });
+    }
+  }
+  const { results: stateRows } = await db
+    .prepare("SELECT office, product, state, updated_at FROM offices")
+    .all<{ office: string; product: string; state: string; updated_at: number }>();
+  const states = new Map(stateRows.map((r) => [`${r.office}|${r.product}`, JSON.parse(r.state) as ProductState]));
+  const officeUpdatedAt = new Map(stateRows.map((r) => [`${r.office}|${r.product}`, r.updated_at]));
+  const iemBudget = Math.min(MAX_IEM_REQUESTS, Math.max(0, MAX_SUBREQUESTS - MAX_SENDS_PER_RUN - subrequests - duePairs.length - MAX_PRODUCT_TEXTS));
+  const dueIemPairs = [...iemRecipients.keys()]
+    .filter((key) => bucket(key, IEM_INTERVAL_MIN) === minute % IEM_INTERVAL_MIN)
+    .sort((a, b) => (officeUpdatedAt.get(a) ?? 0) - (officeUpdatedAt.get(b) ?? 0))
+    .slice(0, iemBudget);
   if (duePairs.length > 0) {
-    const { results: stateRows } = await db.prepare("SELECT office, product, state FROM offices").all<{ office: string; product: string; state: string }>();
-    const states = new Map(stateRows.map((r) => [`${r.office}|${r.product}`, JSON.parse(r.state) as ProductState]));
     let texts = 0;
     const text = async (id: string) => {
       if (texts >= MAX_PRODUCT_TEXTS) return null;
       texts++;
+      subrequests++;
       return productText(env.NWS_USER_AGENT, id).catch((error) => {
         console.error("NWS product failed", String(error));
         return null;
@@ -296,6 +401,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
     for (const key of duePairs) {
       const [office, type] = key.split("|");
       const prev = states.get(key) ?? null;
+      subrequests++;
       const list = await productList(env.NWS_USER_AGENT, type, office).catch((error) => {
         console.error("NWS products failed", String(error));
         return null;
@@ -331,7 +437,7 @@ export async function runCheck(env: Env, now: number): Promise<void> {
       const notified = new Set<string>();
       for (const row of recipients.get(key) ?? []) {
         if (notified.has(row.token)) continue;
-        const covered = type === "SPS" && row.zones.split(",").some((z) => (byZone.get(z) ?? []).some((a) => a.event.toLowerCase() === "special weather statement"));
+        const covered = type === "SPS" && spsCoveredByAlert(row, byZone);
         if (covered) continue;
         notified.add(row.token);
         queueEvent(row, event);
@@ -339,30 +445,166 @@ export async function runCheck(env: Env, now: number): Promise<void> {
     }
   }
 
+  // Point-based SPC MCD, WPC MPD, SPC Day 1 Convective Outlook, and WPC Day 1 ERO via IEM, every 10 minutes.
+  const pendingOffices = new Map<string, { office: string; product: string; state: ProductState; updatedAt: number }>();
+  for (const r of stateRows) {
+    const key = `${r.office}|${r.product}`;
+    const state = states.get(key);
+    if (state?.pending && state.pending.length > 0) {
+      const live = state.pending.filter((p) => p.expiresAt > now);
+      pendingOffices.set(key, {
+        office: r.office,
+        product: r.product,
+        state: { ...state, pending: live.length > 0 ? live : undefined },
+        updatedAt: r.updated_at,
+      });
+    }
+  }
+  if (dueIemPairs.length > 0) {
+    subrequests += dueIemPairs.length;
+    const fetched = await Promise.allSettled(
+      dueIemPairs.map(async (key) => {
+        const [pointKey, type] = key.split("|");
+        const entry = iemRecipients.get(key)!;
+        const data =
+          type === "SPC_MCD"
+            ? await iemSpcMcds(env.NWS_USER_AGENT, entry.lat, entry.lon)
+            : type === "WPC_MPD"
+              ? await iemWpcMpds(env.NWS_USER_AGENT, entry.lat, entry.lon)
+              : type === "SPC_OUTLOOK"
+                ? await iemSpcOutlook(env.NWS_USER_AGENT, entry.lat, entry.lon)
+                : await iemWpcOutlook(env.NWS_USER_AGENT, entry.lat, entry.lon);
+        return { key, pointKey, type, data };
+      }),
+    );
+    for (const result of fetched) {
+      if (result.status === "rejected") {
+        console.error("IEM product failed", String(result.reason));
+        continue;
+      }
+      const { key, pointKey, type, data } = result.value;
+      const prev = pendingOffices.get(key)?.state ?? states.get(key) ?? null;
+      const { next, event } =
+        type === "SPC_MCD"
+          ? mcdChange(prev, parseActiveMcds(data, now))
+          : type === "WPC_MPD"
+            ? mpdChange(prev, parseActiveMpds(data, now))
+            : type === "SPC_OUTLOOK"
+              ? spcOutlookChange(prev, parseSpcOutlookRisk(data, now))
+              : wpcEroChange(prev, parseWpcEroRisk(data, now));
+      const pending: PendingEventPush[] = (prev?.pending ?? []).filter((p) => p.expiresAt > now);
+      if (event) {
+        const isOutlook = type === "SPC_OUTLOOK" || type === "WPC_ERO";
+        const keyFor = (p: Pick<PendingEventPush, "token" | "kind" | "locationId" | "title" | "body">) =>
+          isOutlook
+            ? `${p.token}|${p.kind}|${p.locationId}`
+            : `${p.token}|${p.kind}|${p.locationId}|${p.title}|${p.body}`;
+        const byKey = new Map(pending.map((p, idx) => [keyFor(p), idx]));
+        const notified = new Set<string>();
+        for (const row of iemRecipients.get(key)?.rows ?? []) {
+          if (notified.has(row.token)) continue;
+          notified.add(row.token);
+          const item: PendingEventPush = {
+            token: row.token,
+            environment: row.environment,
+            locationId: row.location_id,
+            locationName: row.name,
+            kind: event.kind,
+            title: event.title,
+            body: event.body(row.name),
+            expiresAt: now + 2 * 3600_000,
+          };
+          const dedup = keyFor(item);
+          const existingIdx = byKey.get(dedup);
+          if (existingIdx !== undefined) {
+            pending[existingIdx] = item;
+          } else {
+            byKey.set(dedup, pending.length);
+            pending.push(item);
+          }
+        }
+      }
+      const nextState: ProductState = pending.length > 0 ? { ...next, pending } : next;
+      pendingOffices.set(key, { office: pointKey, product: type, state: nextState, updatedAt: now });
+    }
+  }
+
+  // Drain pending IEM event pushes within the remaining per-run send budget, skipping opted-out subscriptions.
+  const sendCap = Math.min(MAX_SENDS_PER_RUN, Math.max(0, MAX_SUBREQUESTS - subrequests));
+  for (const [key, entry] of pendingOffices.entries()) {
+    const queue = entry.state.pending;
+    if (!queue || queue.length === 0) continue;
+    const subscribed = new Set((iemRecipients.get(key)?.rows ?? []).map((r) => `${r.token}|${r.location_id}`));
+    const remaining: PendingEventPush[] = [];
+    for (const item of queue) {
+      if (!subscribed.has(`${item.token}|${item.locationId}`)) continue;
+      if (pushes.length < sendCap) {
+        const current = item;
+        pushes.push({
+          token: current.token,
+          environment: current.environment,
+          payload: {
+            aps: {
+              alert: { title: current.title, subtitle: current.locationName, body: current.body },
+              sound: eventSoundName(current.kind),
+              "thread-id": current.locationId,
+            },
+            locationID: current.locationId,
+            eventKind: current.kind,
+          },
+          collapseKey: `${current.kind}-${current.locationId}`,
+          expiration: Math.floor(current.expiresAt / 1000),
+          onSettled: (deliveredOrDead) => {
+            if (!deliveredOrDead) remaining.push(current);
+          },
+        });
+      } else {
+        remaining.push(item);
+      }
+    }
+    entry.state = { ...entry.state, pending: remaining };
+  }
+
   // Send.
-  if (pushes.length > MAX_SENDS_PER_RUN) console.warn(`sending ${MAX_SENDS_PER_RUN} of ${pushes.length} pushes`);
-  const batch = pushes.slice(0, MAX_SENDS_PER_RUN);
+  if (pushes.length > sendCap) console.warn(`sending ${sendCap} of ${pushes.length} pushes`);
+  const batch = pushes.slice(0, sendCap);
   if (batch.length > 0) {
     const jwt = await providerToken(env, now);
     const dead = new Set<string>();
     let resetProviderToken = false;
     await Promise.all(
       batch.map(async (push) => {
-        const result = await sendPush(env, jwt, push, push.payload, {
-          collapseId: (await sha256Hex(push.collapseKey)).slice(0, 32),
-          expiration: push.expiration,
-        });
-        if (result.status === 200) {
-          if (push.onSuccess) writes.push(push.onSuccess);
-        } else if (isDeadToken(result)) dead.add(push.token);
-        else {
-          if (isProviderTokenError(result)) resetProviderToken = true;
-          console.error("APNs send failed", result.status, result.reason);
+        try {
+          const result = await sendPush(env, jwt, push, push.payload, {
+            collapseId: (await sha256Hex(push.collapseKey)).slice(0, 32),
+            expiration: push.expiration,
+          });
+          if (result.status === 200) {
+            if (push.onSuccess) writes.push(push.onSuccess);
+            push.onSettled?.(true);
+          } else if (isDeadToken(result)) {
+            dead.add(push.token);
+            push.onSettled?.(true);
+          } else {
+            if (isProviderTokenError(result)) resetProviderToken = true;
+            console.error("APNs send failed", result.status, result.reason);
+            push.onSettled?.(false);
+          }
+        } catch (error) {
+          console.error("APNs fetch failed", String(error));
+          push.onSettled?.(false);
         }
       }),
     );
     for (const token of dead) writes.push(...deleteDevice(db, token));
     if (resetProviderToken) writes.push(db.prepare("DELETE FROM meta WHERE key = 'apns_jwt'"));
+  }
+  for (const entry of pendingOffices.values()) {
+    const state = entry.state.pending && entry.state.pending.length === 0 ? { ...entry.state, pending: undefined } : entry.state;
+    writes.push(
+      db.prepare("INSERT INTO offices (office, product, state, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(office, product) DO UPDATE SET state = ?3, updated_at = ?4")
+        .bind(entry.office, entry.product, JSON.stringify(state), entry.updatedAt),
+    );
   }
   if (minute % 60 === 0) writes.push(db.prepare("DELETE FROM sent WHERE sent_at < ?").bind(now - SENT_RETENTION_MS));
   if (writes.length > 0) await db.batch(writes);

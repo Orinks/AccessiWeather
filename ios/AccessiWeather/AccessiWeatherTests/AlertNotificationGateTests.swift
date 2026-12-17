@@ -128,4 +128,72 @@ final class NotificationEventStateTests: XCTestCase {
         XCTAssertNil(state.checkMinutely(minutes(wetFrom: 4), locationName: "Home", settings: both, now: now), "Same transition only notifies once")
         XCTAssertEqual(state.checkMinutely(minutes(wetFrom: 0, until: 8), locationName: "Home", settings: both, now: now)?.title, "Rain stopping in 8 minutes")
     }
+
+    func testPointProductDiscussionAndOutlookNotifications() {
+        var state = NotificationEventState()
+
+        let emptyMCD = IEMPointSummary(
+            productID: "SPC_MCD", center: "SPC", title: "SPC Mesoscale Discussions",
+            text: "SPC Mesoscale Discussions\n\nNo active point-based products were returned for this location.",
+            issuedAt: nil, isActive: false
+        )
+        let activeMCD = IEMPointSummary(
+            productID: "SPC_MCD", center: "SPC", title: "SPC Mesoscale Discussions",
+            text: "SPC Mesoscale Discussions\n\nProduct 1:\nNumber: 2496\nConcerning: Tornado Watch 708\nWatch probability: 80%\n",
+            issuedAt: nil, isActive: true
+        )
+        XCTAssertNil(state.checkSPCMCD(summary: emptyMCD, locationName: "Norman, OK", enabled: true))
+        let mcdEvent = state.checkSPCMCD(summary: activeMCD, locationName: "Norman, OK", enabled: true)
+        XCTAssertEqual(mcdEvent?.kind, "spc_mcd")
+        XCTAssertTrue(mcdEvent?.body.contains("#2496") == true)
+        XCTAssertNil(state.checkSPCMCD(summary: activeMCD, locationName: "Norman, OK", enabled: true))
+
+        let emptyMPD = IEMPointSummary(
+            productID: "WPC_MPD", center: "WPC", title: "WPC Mesoscale Precipitation Discussions",
+            text: "WPC Mesoscale Precipitation Discussions\n\nNo active discussions were returned.",
+            issuedAt: nil, isActive: false
+        )
+        let activeMPD = IEMPointSummary(
+            productID: "WPC_MPD", center: "WPC", title: "WPC Mesoscale Precipitation Discussions",
+            text: "WPC Mesoscale Precipitation Discussions\n\nDiscussion 1:\nNumber: 199\nProduct ID: 202605101930-KWBC-ACUS11-FFGMPD\nConcerning: Heavy rainfall\n",
+            issuedAt: nil, isActive: true
+        )
+        XCTAssertNil(state.checkWPCMPD(summary: emptyMPD, locationName: "Austin, TX", enabled: true))
+        let mpdEvent = state.checkWPCMPD(summary: activeMPD, locationName: "Austin, TX", enabled: true)
+        XCTAssertEqual(mpdEvent?.kind, "wpc_mpd")
+        XCTAssertTrue(mpdEvent?.body.contains("#199") == true)
+        XCTAssertNil(state.checkWPCMPD(summary: activeMPD, locationName: "Austin, TX", enabled: true))
+
+        let spcMRGL = IEMPointSummary(
+            productID: "SPC_OUTLOOK_DAY1", center: "SPC", title: "SPC Day 1 Convective Outlook",
+            text: "SPC Day 1 Convective Outlook\n\nProduct 1:\nCategory: CATEGORICAL\nThreshold: MRGL\n",
+            issuedAt: nil, isActive: true
+        )
+        let spcENH = IEMPointSummary(
+            productID: "SPC_OUTLOOK_DAY1", center: "SPC", title: "SPC Day 1 Convective Outlook",
+            text: "SPC Day 1 Convective Outlook\n\nProduct 1:\nCategory: CATEGORICAL\nThreshold: ENH\n",
+            issuedAt: nil, isActive: true
+        )
+        XCTAssertNil(state.checkSPCOutlookUpgrade(summary: spcMRGL, locationName: "Norman, OK", enabled: true))
+        let spcEvent = state.checkSPCOutlookUpgrade(summary: spcENH, locationName: "Norman, OK", enabled: true)
+        XCTAssertEqual(spcEvent?.kind, "spc_outlook_upgrade")
+        XCTAssertTrue(spcEvent?.body.contains("Enhanced Risk (ENH)") == true)
+        XCTAssertNil(state.checkSPCOutlookUpgrade(summary: spcMRGL, locationName: "Norman, OK", enabled: true))
+
+        let eroNone = IEMPointSummary(
+            productID: "WPC_ERO_DAY1", center: "WPC", title: "WPC Day 1 Excessive Rainfall Outlook",
+            text: "WPC Day 1 Excessive Rainfall Outlook\n\nNo active outlooks were returned.",
+            issuedAt: nil, isActive: false
+        )
+        let eroSLGT = IEMPointSummary(
+            productID: "WPC_ERO_DAY1", center: "WPC", title: "WPC Day 1 Excessive Rainfall Outlook",
+            text: "WPC Day 1 Excessive Rainfall Outlook\n\nOutlook 1:\nDay: 1\nThreshold: SLGT\n",
+            issuedAt: nil, isActive: true
+        )
+        XCTAssertNil(state.checkWPCEROUpgrade(summary: eroNone, locationName: "Austin, TX", enabled: true))
+        let eroEvent = state.checkWPCEROUpgrade(summary: eroSLGT, locationName: "Austin, TX", enabled: true)
+        XCTAssertEqual(eroEvent?.kind, "wpc_ero_upgrade")
+        XCTAssertTrue(eroEvent?.body.contains("Slight Risk (SLGT)") == true)
+        XCTAssertNil(state.checkWPCEROUpgrade(summary: eroSLGT, locationName: "Austin, TX", enabled: true))
+    }
 }

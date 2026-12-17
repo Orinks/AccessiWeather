@@ -10,7 +10,7 @@ pub mod minutely;
 pub mod text;
 pub mod window;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use aw_core::model::{
     CurrentConditions, Location, MinutelyPrecipitationForecast, TextProduct, Timestamp,
@@ -18,6 +18,7 @@ use aw_core::model::{
 };
 use aw_core::settings::AppSettings;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::py::{self, PyDateTime};
@@ -260,17 +261,51 @@ pub fn legacy_shape_to_runtime_section(data: &Map<String, Value>) -> Map<String,
 pub struct NotificationEventManager {
     store: Option<RuntimeState>,
     pub state: NotificationState,
+    discussions_by_office: BTreeMap<String, DiscussionBaseline>,
+    point_products_by_location: BTreeMap<String, PointProductBaseline>,
     /// In-memory only, like Python: a restart re-evaluates against content.
     last_product_notified_at: HashMap<(&'static str, String), DateTime<Utc>>,
     sps_cold_started: HashSet<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct DiscussionBaseline {
+    issuance_time: Option<Timestamp>,
+    text: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct PointProductBaseline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcd_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mpd_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spc_outlook_rank: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spc_outlook_threshold: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wpc_ero_rank: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wpc_ero_threshold: Option<String>,
 }
 
 impl NotificationEventManager {
     /// `store: None` keeps state in memory only (`state_file=None`).
     pub fn new(store: Option<RuntimeState>, now: DateTime<Utc>) -> Self {
         let mut state = NotificationState::default();
+        let mut discussions_by_office = BTreeMap::new();
+        let mut point_products_by_location = BTreeMap::new();
         if let Some(store) = &store {
             let section = store.load_section(Section::NotificationEvents, now);
+            if let Some(discussions) = section.get("discussions_by_office") {
+                discussions_by_office =
+                    serde_json::from_value(discussions.clone()).unwrap_or_default();
+            }
+            if let Some(points) = section.get("point_products_by_location") {
+                point_products_by_location =
+                    serde_json::from_value(points.clone()).unwrap_or_default();
+            }
             match runtime_section_to_legacy_shape(&section)
                 .and_then(|d| NotificationState::from_legacy(&d))
             {
@@ -281,6 +316,8 @@ impl NotificationEventManager {
         Self {
             store,
             state,
+            discussions_by_office,
+            point_products_by_location,
             last_product_notified_at: HashMap::new(),
             sps_cold_started: HashSet::new(),
         }
@@ -288,7 +325,19 @@ impl NotificationEventManager {
 
     fn save_state(&self, now: DateTime<Utc>) {
         if let Some(store) = &self.store {
-            let section = legacy_shape_to_runtime_section(&self.state.to_legacy());
+            let mut section = legacy_shape_to_runtime_section(&self.state.to_legacy());
+            if !self.discussions_by_office.is_empty() {
+                section.insert(
+                    "discussions_by_office".into(),
+                    json!(self.discussions_by_office),
+                );
+            }
+            if !self.point_products_by_location.is_empty() {
+                section.insert(
+                    "point_products_by_location".into(),
+                    json!(self.point_products_by_location),
+                );
+            }
             store.save_section(Section::NotificationEvents, &section, None, now);
         }
     }
@@ -305,11 +354,7 @@ impl NotificationEventManager {
     ) -> Vec<NotificationEvent> {
         let mut events = Vec::new();
         if settings.notify_discussion_update {
-            events.extend(self.check_discussion_update(
-                data.discussion_issuance_time,
-                data.discussion.as_deref(),
-                location_name,
-            ));
+            events.extend(self.check_discussion_update(data, location_name).0);
         }
         if settings.notify_severe_risk_change {
             if let Some(current) = &data.current {
@@ -337,26 +382,81 @@ impl NotificationEventManager {
         events
     }
 
-    fn check_discussion_update(
+    fn check_polled_discussion(
         &mut self,
-        issuance_time: Option<Timestamp>,
-        text: Option<&str>,
-        location_name: &str,
+        data: &WeatherData,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
     ) -> Option<NotificationEvent> {
-        let issuance_time = issuance_time?;
-        let Some(last) = self.state.last_discussion_issuance_time else {
-            self.state.last_discussion_issuance_time = Some(issuance_time);
-            self.state.last_discussion_text = text.map(str::to_string);
-            return None;
-        };
-        if issuance_time <= last {
-            self.state.last_discussion_text = text.map(str::to_string);
+        if !settings.notify_discussion_update {
             return None;
         }
-        let summary =
-            text::summarize_discussion_change(self.state.last_discussion_text.as_deref(), text);
-        self.state.last_discussion_issuance_time = Some(issuance_time);
-        self.state.last_discussion_text = text.map(str::to_string);
+        let (event, advanced) = self.check_discussion_update(data, &data.location.name);
+        if advanced {
+            self.save_state(now);
+        }
+        event
+    }
+
+    fn check_discussion_update(
+        &mut self,
+        data: &WeatherData,
+        location_name: &str,
+    ) -> (Option<NotificationEvent>, bool) {
+        // Disk cache entries always carry a saved timestamp but no forecast office.
+        if data.stale_since.is_some() {
+            return (None, false);
+        }
+        let Some(issuance_time) = data.discussion_issuance_time else {
+            return (None, false);
+        };
+        let text = data.discussion.as_deref();
+        let (last_issuance, last_text) = match data.location.cwa_office.as_deref() {
+            Some(office) if !office.is_empty() => {
+                let office = office.to_ascii_uppercase();
+                let baseline = self
+                    .discussions_by_office
+                    .entry(office.clone())
+                    .or_insert_with(|| {
+                        let product_code = format!("AFD{office}");
+                        if self
+                            .state
+                            .last_discussion_text
+                            .as_deref()
+                            .is_some_and(|text| {
+                                text.lines().take(6).any(|line| line.trim() == product_code)
+                            })
+                        {
+                            DiscussionBaseline {
+                                issuance_time: self.state.last_discussion_issuance_time.take(),
+                                text: self.state.last_discussion_text.take(),
+                            }
+                        } else {
+                            DiscussionBaseline::default()
+                        }
+                    });
+                (&mut baseline.issuance_time, &mut baseline.text)
+            }
+            _ => (
+                &mut self.state.last_discussion_issuance_time,
+                &mut self.state.last_discussion_text,
+            ),
+        };
+        let Some(last) = *last_issuance else {
+            *last_issuance = Some(issuance_time);
+            *last_text = text.map(str::to_string);
+            return (None, true);
+        };
+        if issuance_time < last {
+            return (None, false);
+        }
+        if issuance_time == last {
+            *last_text = text.map(str::to_string);
+            return (None, false);
+        }
+        let summary = text::summarize_discussion_change(last_text.as_deref(), text);
+        *last_issuance = Some(issuance_time);
+        *last_text = text.map(str::to_string);
         if summary.is_none()
             && text::is_no_change_summary(
                 text::what_has_changed_section(text.unwrap_or("")).as_deref(),
@@ -365,7 +465,7 @@ impl NotificationEventManager {
             tracing::info!(
                 "Discussion issuance advanced for {location_name}, but AFD says no changes; state updated without notification"
             );
-            return None;
+            return (None, true);
         }
         let issued = text::extract_discussion_issued_time_label(text)
             .unwrap_or_else(|| text::format_issuance_time_label(&issuance_time));
@@ -376,12 +476,15 @@ impl NotificationEventManager {
             message.push(' ');
             message.push_str(&summary);
         }
-        Some(NotificationEvent::new(
-            "discussion_update",
-            "Forecast Discussion Updated",
-            message,
-            "discussion_update",
-        ))
+        (
+            Some(NotificationEvent::new(
+                "discussion_update",
+                "Forecast Discussion Updated",
+                message,
+                "discussion_update",
+            )),
+            true,
+        )
     }
 
     fn check_severe_risk_change(
@@ -712,6 +815,352 @@ fn title_case(word: &str) -> String {
         .unwrap_or_default()
 }
 
+fn point_location_key(location: &Location) -> String {
+    format!("{:.2},{:.2}", location.latitude, location.longitude)
+}
+
+#[derive(Debug, Default)]
+struct ParsedIemBlock {
+    number: Option<String>,
+    product_id: Option<String>,
+    category: Option<String>,
+    threshold: Option<String>,
+    valid: Option<String>,
+    issued: Option<String>,
+    concerning: Option<String>,
+    watch_prob: Option<String>,
+}
+
+fn parse_iem_blocks(text: &str) -> Vec<ParsedIemBlock> {
+    let mut blocks = Vec::new();
+    let mut current: Option<ParsedIemBlock> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            if let Some(block) = current.take() {
+                blocks.push(block);
+            }
+            continue;
+        }
+        if (line.starts_with("Product ")
+            || line.starts_with("Discussion ")
+            || line.starts_with("Outlook "))
+            && line.ends_with(':')
+        {
+            if let Some(block) = current.take() {
+                blocks.push(block);
+            }
+            current = Some(ParsedIemBlock::default());
+            continue;
+        }
+        let Some(block) = current.as_mut() else {
+            continue;
+        };
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let val = val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "Number" => block.number = Some(val.to_string()),
+            "Product ID" => block.product_id = Some(val.to_string()),
+            "Category" => block.category = Some(val.to_string()),
+            "Threshold" => block.threshold = Some(val.to_string()),
+            "Valid" => block.valid = Some(val.to_string()),
+            "Issued" => block.issued = Some(val.to_string()),
+            "Concerning" => block.concerning = Some(val.to_string()),
+            "Watch probability" => block.watch_prob = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    if let Some(block) = current {
+        blocks.push(block);
+    }
+    blocks
+}
+
+fn block_discussion_id(block: &ParsedIemBlock) -> Option<String> {
+    block
+        .product_id
+        .clone()
+        .or_else(|| block.number.clone())
+        .or_else(|| block.issued.clone())
+        .or_else(|| block.valid.clone())
+}
+
+fn spc_outlook_rank(threshold: &str) -> Option<(u8, &'static str)> {
+    match threshold.trim().to_uppercase().as_str() {
+        "TSTM" => Some((1, "General Thunderstorms")),
+        "MRGL" => Some((2, "Marginal Risk")),
+        "SLGT" => Some((3, "Slight Risk")),
+        "ENH" => Some((4, "Enhanced Risk")),
+        "MDT" => Some((5, "Moderate Risk")),
+        "HIGH" => Some((6, "High Risk")),
+        _ => None,
+    }
+}
+
+fn wpc_ero_rank(threshold: &str) -> Option<(u8, &'static str)> {
+    match threshold.trim().to_uppercase().as_str() {
+        "MRGL" => Some((1, "Marginal Risk")),
+        "SLGT" => Some((2, "Slight Risk")),
+        "MDT" => Some((3, "Moderate Risk")),
+        "HIGH" => Some((4, "High Risk")),
+        _ => None,
+    }
+}
+
+impl NotificationEventManager {
+    /// Detect newly issued active SPC Mesoscale Discussions for `location`.
+    pub fn check_spc_mcd(
+        &mut self,
+        location: &Location,
+        product: Option<&TextProduct>,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
+    ) -> Option<NotificationEvent> {
+        if !settings.notify_spc_mcd {
+            return None;
+        }
+        let product = product?;
+        let blocks = parse_iem_blocks(&product.product_text);
+        let mut active_ids: Vec<String> = blocks.iter().filter_map(block_discussion_id).collect();
+        active_ids.sort();
+        active_ids.dedup();
+
+        let key = point_location_key(location);
+        let entry = self.point_products_by_location.entry(key).or_default();
+        let Some(prev_ids) = entry.mcd_ids.as_ref() else {
+            entry.mcd_ids = Some(active_ids);
+            self.save_state(now);
+            return None;
+        };
+        let prev_set: HashSet<&str> = prev_ids.iter().map(String::as_str).collect();
+        let new_blocks: Vec<&ParsedIemBlock> = blocks
+            .iter()
+            .filter(|b| {
+                block_discussion_id(b)
+                    .as_deref()
+                    .is_some_and(|id| !prev_set.contains(id))
+            })
+            .collect();
+        if *prev_ids != active_ids {
+            entry.mcd_ids = Some(active_ids);
+            self.save_state(now);
+        }
+        let first = new_blocks.first()?;
+        let label = match first.number.as_deref() {
+            Some(num) => format!("SPC Mesoscale Discussion #{num}"),
+            None => "SPC Mesoscale Discussion".to_string(),
+        };
+        let mut detail = Vec::new();
+        if let Some(concerning) = first.concerning.as_deref() {
+            detail.push(concerning.to_string());
+        }
+        if let Some(prob) = first.watch_prob.as_deref() {
+            detail.push(format!("Watch probability: {prob}"));
+        }
+        let message = if detail.is_empty() {
+            format!("{label} issued for {}.", location.name)
+        } else {
+            format!("{label} for {}: {}.", location.name, detail.join(". "))
+        };
+        Some(NotificationEvent {
+            event_type: "spc_mcd".into(),
+            title: "SPC Mesoscale Discussion".into(),
+            message,
+            sound_event: "discussion_update".into(),
+        })
+    }
+
+    /// Detect newly issued active WPC Mesoscale Precipitation Discussions for `location`.
+    pub fn check_wpc_mpd(
+        &mut self,
+        location: &Location,
+        product: Option<&TextProduct>,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
+    ) -> Option<NotificationEvent> {
+        if !settings.notify_wpc_mpd {
+            return None;
+        }
+        let product = product?;
+        let blocks = parse_iem_blocks(&product.product_text);
+        let mut active_ids: Vec<String> = blocks.iter().filter_map(block_discussion_id).collect();
+        active_ids.sort();
+        active_ids.dedup();
+
+        let key = point_location_key(location);
+        let entry = self.point_products_by_location.entry(key).or_default();
+        let Some(prev_ids) = entry.mpd_ids.as_ref() else {
+            entry.mpd_ids = Some(active_ids);
+            self.save_state(now);
+            return None;
+        };
+        let prev_set: HashSet<&str> = prev_ids.iter().map(String::as_str).collect();
+        let new_blocks: Vec<&ParsedIemBlock> = blocks
+            .iter()
+            .filter(|b| {
+                block_discussion_id(b)
+                    .as_deref()
+                    .is_some_and(|id| !prev_set.contains(id))
+            })
+            .collect();
+        if *prev_ids != active_ids {
+            entry.mpd_ids = Some(active_ids);
+            self.save_state(now);
+        }
+        let first = new_blocks.first()?;
+        let label = match first.number.as_deref() {
+            Some(num) => format!("WPC Mesoscale Precipitation Discussion #{num}"),
+            None => "WPC Mesoscale Precipitation Discussion".to_string(),
+        };
+        let message = match first.concerning.as_deref() {
+            Some(concerning) => format!("{label} for {}: {concerning}.", location.name),
+            None => format!("{label} issued for {}.", location.name),
+        };
+        Some(NotificationEvent {
+            event_type: "wpc_mpd".into(),
+            title: "WPC Precipitation Discussion".into(),
+            message,
+            sound_event: "discussion_update".into(),
+        })
+    }
+
+    /// Detect upward Day 1 SPC Convective Outlook upgrades (Marginal Risk or higher).
+    pub fn check_spc_outlook_upgrade(
+        &mut self,
+        location: &Location,
+        product: Option<&TextProduct>,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
+    ) -> Option<NotificationEvent> {
+        if !settings.notify_spc_outlook_upgrade {
+            return None;
+        }
+        let product = product?;
+        let best = parse_iem_blocks(&product.product_text)
+            .into_iter()
+            .filter(|b| {
+                b.category
+                    .as_deref()
+                    .is_none_or(|c| c.eq_ignore_ascii_case("CATEGORICAL"))
+            })
+            .filter_map(|b| {
+                let threshold = b.threshold?;
+                let (rank, label) = spc_outlook_rank(&threshold)?;
+                Some((rank, threshold.to_uppercase(), label))
+            })
+            .max_by_key(|(rank, _, _)| *rank);
+
+        let cur_rank = best.as_ref().map_or(0, |(r, _, _)| *r);
+        let cur_threshold = best.as_ref().map(|(_, t, _)| t.clone());
+        let key = point_location_key(location);
+        let entry = self.point_products_by_location.entry(key).or_default();
+        let Some(prev_rank) = entry.spc_outlook_rank else {
+            entry.spc_outlook_rank = Some(cur_rank);
+            entry.spc_outlook_threshold = cur_threshold;
+            self.save_state(now);
+            return None;
+        };
+        let prev_threshold = entry.spc_outlook_threshold.clone();
+        if prev_rank != cur_rank || prev_threshold != cur_threshold {
+            entry.spc_outlook_rank = Some(cur_rank);
+            entry.spc_outlook_threshold = cur_threshold.clone();
+            self.save_state(now);
+        }
+        let (rank, threshold, label) = best?;
+        if rank <= prev_rank || rank < 2 {
+            return None;
+        }
+        let message = match prev_threshold
+            .as_deref()
+            .and_then(spc_outlook_rank)
+            .filter(|(r, _)| *r > 0)
+        {
+            Some((_, prev_label)) => format!(
+                "SPC Day 1 Convective Outlook for {} upgraded from {prev_label} to {label} ({threshold}).",
+                location.name
+            ),
+            None => format!(
+                "SPC Day 1 Convective Outlook for {} upgraded to {label} ({threshold}).",
+                location.name
+            ),
+        };
+        Some(NotificationEvent {
+            event_type: "spc_outlook_upgrade".into(),
+            title: "SPC Convective Outlook Upgraded".into(),
+            message,
+            sound_event: "severe_risk".into(),
+        })
+    }
+
+    /// Detect upward Day 1 WPC Excessive Rainfall Outlook upgrades (Marginal Risk or higher).
+    pub fn check_wpc_ero_upgrade(
+        &mut self,
+        location: &Location,
+        product: Option<&TextProduct>,
+        settings: &AppSettings,
+        now: DateTime<Utc>,
+    ) -> Option<NotificationEvent> {
+        if !settings.notify_wpc_ero_upgrade {
+            return None;
+        }
+        let product = product?;
+        let best = parse_iem_blocks(&product.product_text)
+            .into_iter()
+            .filter_map(|b| {
+                let threshold = b.threshold?;
+                let (rank, label) = wpc_ero_rank(&threshold)?;
+                Some((rank, threshold.to_uppercase(), label))
+            })
+            .max_by_key(|(rank, _, _)| *rank);
+
+        let cur_rank = best.as_ref().map_or(0, |(r, _, _)| *r);
+        let cur_threshold = best.as_ref().map(|(_, t, _)| t.clone());
+        let key = point_location_key(location);
+        let entry = self.point_products_by_location.entry(key).or_default();
+        let Some(prev_rank) = entry.wpc_ero_rank else {
+            entry.wpc_ero_rank = Some(cur_rank);
+            entry.wpc_ero_threshold = cur_threshold;
+            self.save_state(now);
+            return None;
+        };
+        let prev_threshold = entry.wpc_ero_threshold.clone();
+        if prev_rank != cur_rank || prev_threshold != cur_threshold {
+            entry.wpc_ero_rank = Some(cur_rank);
+            entry.wpc_ero_threshold = cur_threshold.clone();
+            self.save_state(now);
+        }
+        let (rank, threshold, label) = best?;
+        if rank <= prev_rank || rank < 1 {
+            return None;
+        }
+        let message = match prev_threshold
+            .as_deref()
+            .and_then(wpc_ero_rank)
+            .filter(|(r, _)| *r > 0)
+        {
+            Some((_, prev_label)) => format!(
+                "WPC Day 1 Excessive Rainfall Outlook for {} upgraded from {prev_label} to {label} ({threshold}).",
+                location.name
+            ),
+            None => format!(
+                "WPC Day 1 Excessive Rainfall Outlook for {} upgraded to {label} ({threshold}).",
+                location.name
+            ),
+        };
+        Some(NotificationEvent {
+            event_type: "wpc_ero_upgrade".into(),
+            title: "Excessive Rainfall Outlook Upgraded".into(),
+            message,
+            sound_event: "severe_risk".into(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -782,6 +1231,85 @@ mod tests {
     }
 
     #[test]
+    fn discussion_offices_keep_separate_baselines_across_poll_refresh_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = settings(|s| s.notify_discussion_update = true);
+        let now = local("2026-01-20T19:00:00+00:00");
+        let now_utc = now.with_timezone(&Utc);
+        let open = || NotificationEventManager::new(Some(RuntimeState::open(dir.path())), now_utc);
+        let data = |office: &str, hour: i64| {
+            let mut data = WeatherData::default();
+            data.location.cwa_office = Some(office.into());
+            data.discussion_issuance_time = Some(now + Duration::hours(hour - 19));
+            data.discussion = Some(format!("Discussion issued at {hour} UTC"));
+            data
+        };
+        let mut m = open();
+        assert!(m
+            .check_for_events(&data("PHI", 14), &s, "Home", now)
+            .is_empty());
+        assert!(m
+            .check_polled_discussion(&data("OKX", 18), &s, now_utc)
+            .is_none());
+        let mut m = open();
+        assert_eq!(
+            m.check_polled_discussion(&data("PHI", 15), &s, now_utc)
+                .unwrap()
+                .event_type,
+            "discussion_update"
+        );
+        assert!(m
+            .check_for_events(&data("PHI", 15), &s, "Home", now)
+            .is_empty());
+        assert_eq!(
+            m.check_for_events(&data("PHI", 16), &s, "Home", now).len(),
+            1
+        );
+        assert!(m
+            .check_polled_discussion(&data("OKX", 18), &s, now_utc)
+            .is_none());
+    }
+
+    #[test]
+    fn cached_discussion_does_not_repeat_office_poll_notification() {
+        use aw_store::weather_cache::WeatherDataCache;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = WeatherDataCache::new(dir.path(), 180).unwrap();
+        let settings = settings(|s| s.notify_discussion_update = true);
+        let now = local("2026-01-20T19:00:00+00:00");
+        let now_utc = now.with_timezone(&Utc);
+        let mut manager = NotificationEventManager::new(None, now_utc);
+        let mut data = WeatherData::new(Location::new("Home", 39.0, -75.0));
+        data.discussion_issuance_time = Some(now - Duration::hours(2));
+        data.discussion = Some("Initial discussion.".into());
+        assert!(manager
+            .check_for_events(&data, &settings, "Home", now)
+            .is_empty());
+
+        data.location.cwa_office = Some("PHI".into());
+        assert!(manager
+            .check_polled_discussion(&data, &settings, now_utc)
+            .is_none());
+        data.discussion_issuance_time = Some(now - Duration::hours(1));
+        data.discussion = Some("Updated discussion.".into());
+        assert!(manager
+            .check_polled_discussion(&data, &settings, now_utc)
+            .is_some());
+        cache.store(&data.location, &data, now_utc);
+
+        let cached = cache.load(&data.location, true, now_utc).unwrap();
+        assert!(!cached.stale);
+        assert!(cached.location.cwa_office.is_none());
+        assert!(manager
+            .check_for_events(&cached, &settings, "Home", now)
+            .is_empty());
+        assert!(manager
+            .check_for_events(&data, &settings, "Home", now)
+            .is_empty());
+    }
+
+    #[test]
     fn state_shapes_round_trip() {
         let state = NotificationState {
             last_severe_risk: Some(35),
@@ -795,5 +1323,117 @@ mod tests {
             NotificationState::from_legacy(&runtime_section_to_legacy_shape(&section).unwrap())
                 .unwrap();
         assert_eq!(back, state);
+    }
+
+    fn text_product(product_type: &str, text: &str) -> TextProduct {
+        TextProduct {
+            product_type: product_type.into(),
+            product_id: product_type.into(),
+            cwa_office: "SPC".into(),
+            issuance_time: None,
+            product_text: text.into(),
+            headline: None,
+        }
+    }
+
+    #[test]
+    fn spc_mcd_baselines_then_notifies_on_new_discussion() {
+        let now = Utc::now();
+        let mut m = NotificationEventManager::new(None, now);
+        let loc = Location::new("Norman, OK", 35.22, -97.44);
+        let s = settings(|s| s.notify_spc_mcd = true);
+        let empty = text_product(
+            "SPC_MCD",
+            "SPC Mesoscale Discussions\n\nNo active point-based products were returned for this location.",
+        );
+        assert!(m.check_spc_mcd(&loc, Some(&empty), &s, now).is_none());
+
+        let active = text_product(
+            "SPC_MCD",
+            "SPC Mesoscale Discussions\n\nProduct 1:\nNumber: 2496\nConcerning: Tornado Watch 708\nWatch probability: 80%\n",
+        );
+        let ev = m.check_spc_mcd(&loc, Some(&active), &s, now).unwrap();
+        assert_eq!(ev.event_type, "spc_mcd");
+        assert!(ev.message.contains("#2496"));
+        assert!(ev.message.contains("Tornado Watch 708"));
+        assert!(ev.message.contains("80%"));
+
+        // Same active discussion does not repeat.
+        assert!(m.check_spc_mcd(&loc, Some(&active), &s, now).is_none());
+    }
+
+    #[test]
+    fn wpc_mpd_baselines_then_notifies_on_new_discussion() {
+        let now = Utc::now();
+        let mut m = NotificationEventManager::new(None, now);
+        let loc = Location::new("Austin, TX", 30.27, -97.74);
+        let s = settings(|s| s.notify_wpc_mpd = true);
+        let empty = text_product(
+            "WPC_MPD",
+            "WPC Mesoscale Precipitation Discussions\n\nNo active discussions were returned.",
+        );
+        assert!(m.check_wpc_mpd(&loc, Some(&empty), &s, now).is_none());
+
+        let active = text_product(
+            "WPC_MPD",
+            "WPC Mesoscale Precipitation Discussions\n\nDiscussion 1:\nNumber: 199\nProduct ID: 202605101930-KWBC-ACUS11-FFGMPD\nConcerning: Heavy rainfall\n",
+        );
+        let ev = m.check_wpc_mpd(&loc, Some(&active), &s, now).unwrap();
+        assert_eq!(ev.event_type, "wpc_mpd");
+        assert!(ev.message.contains("#199"));
+        assert!(ev.message.contains("Heavy rainfall"));
+        assert!(m.check_wpc_mpd(&loc, Some(&active), &s, now).is_none());
+    }
+
+    #[test]
+    fn spc_outlook_and_wpc_ero_notify_only_on_upgrades() {
+        let now = Utc::now();
+        let mut m = NotificationEventManager::new(None, now);
+        let loc = Location::new("Norman, OK", 35.22, -97.44);
+        let s = settings(|s| {
+            s.notify_spc_outlook_upgrade = true;
+            s.notify_wpc_ero_upgrade = true;
+        });
+
+        let spc_mrgl = text_product(
+            "SPC_OUTLOOK",
+            "SPC Day 1 Convective Outlook\n\nProduct 1:\nCategory: CATEGORICAL\nThreshold: MRGL\n",
+        );
+        let spc_enh = text_product(
+            "SPC_OUTLOOK",
+            "SPC Day 1 Convective Outlook\n\nProduct 1:\nCategory: CATEGORICAL\nThreshold: ENH\n",
+        );
+        assert!(m
+            .check_spc_outlook_upgrade(&loc, Some(&spc_mrgl), &s, now)
+            .is_none());
+        let ev = m
+            .check_spc_outlook_upgrade(&loc, Some(&spc_enh), &s, now)
+            .unwrap();
+        assert_eq!(ev.event_type, "spc_outlook_upgrade");
+        assert!(ev.message.contains("Marginal Risk to Enhanced Risk (ENH)"));
+        // Downgrade does not notify.
+        assert!(m
+            .check_spc_outlook_upgrade(&loc, Some(&spc_mrgl), &s, now)
+            .is_none());
+
+        let ero_none = text_product(
+            "WPC_ERO",
+            "WPC Day 1 Excessive Rainfall Outlook\n\nNo active outlooks were returned.",
+        );
+        let ero_slgt = text_product(
+            "WPC_ERO",
+            "WPC Day 1 Excessive Rainfall Outlook\n\nOutlook 1:\nDay: 1\nThreshold: SLGT\n",
+        );
+        assert!(m
+            .check_wpc_ero_upgrade(&loc, Some(&ero_none), &s, now)
+            .is_none());
+        let ev = m
+            .check_wpc_ero_upgrade(&loc, Some(&ero_slgt), &s, now)
+            .unwrap();
+        assert_eq!(ev.event_type, "wpc_ero_upgrade");
+        assert!(ev.message.contains("Slight Risk (SLGT)"));
+        assert!(m
+            .check_wpc_ero_upgrade(&loc, Some(&ero_slgt), &s, now)
+            .is_none());
     }
 }

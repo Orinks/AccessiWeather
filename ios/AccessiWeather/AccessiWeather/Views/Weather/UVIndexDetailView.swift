@@ -56,7 +56,6 @@ struct UVIndexDetailView: View {
                    let recommendations = UVIndexGuidance.recommendations(for: currentUVIndex.category) {
                     ForEach(Array(recommendations.enumerated()), id: \.offset) { item in
                         Text(item.element)
-                            .accessibilityElement(children: .ignore)
                     }
                 } else {
                     Text("Sun safety recommendations are not available.")

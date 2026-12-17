@@ -15,7 +15,7 @@ use aw_core::model::{
     MinutelyPrecipitationForecast, Timestamp, WeatherAlerts,
 };
 use aw_core::py;
-use aw_core::settings::AppSettings;
+use aw_core::settings::{AppSettings, PollenSource};
 use chrono::Local;
 use serde_json::Value;
 
@@ -114,9 +114,12 @@ impl Live {
                     USER_AGENT,
                     &settings.airnow_api_key,
                 )
-                .with_openaq_key(&settings.openaq_api_key),
+                .with_openaq_key(&settings.openaq_api_key)
+                .with_google_pollen_key(&settings.google_pollen_api_key)
+                .with_atmospore_key(&settings.atmospore_api_key),
                 live: self.clone(),
                 aqi_preference: AqiPreference::from_setting(&settings.air_quality_index),
+                pollen_source: PollenSource::from_setting(&settings.pollen_source),
             }) as Arc<dyn EnvironmentalSource>
         });
         ClientSources {
@@ -434,6 +437,8 @@ struct Environmental {
     live: Live,
     /// The "Air quality index" setting; sources are rebuilt when it changes.
     aqi_preference: AqiPreference,
+    /// The "Pollen source" setting; sources are rebuilt when it changes.
+    pollen_source: PollenSource,
 }
 
 impl EnvironmentalSource for Environmental {
@@ -451,6 +456,7 @@ impl EnvironmentalSource for Environmental {
             include_hourly_air_quality,
             prefer_airnow,
             aqi_preference: self.aqi_preference,
+            pollen_source: self.pollen_source,
             ..FetchOptions::default()
         };
         Ok(self.client.fetch(location, options, self.live.local_now()))
@@ -539,6 +545,38 @@ mod tests {
             .position(|u| u.starts_with(openaq))
             .expect("OpenAQ asked");
         assert!(headers[i].contains(&("X-API-Key".into(), "oaq".into())));
+    }
+
+    #[test]
+    fn environmental_source_wires_google_pollen_and_atmospore() {
+        let google = crate::environmental::google_pollen::ENDPOINT;
+        let atmospore = crate::environmental::atmospore::ENDPOINT;
+        let (http, live) = fixture_live(
+            FixtureClient::new()
+                .with(google, json!({"dailyInfo": []}))
+                .with(atmospore, json!({"data": []})),
+        );
+        let settings = AppSettings {
+            air_quality_enabled: false,
+            pollen_enabled: true,
+            pollen_source: "atmospore".into(),
+            google_pollen_api_key: "gkey".into(),
+            atmospore_api_key: "akey".into(),
+            ..AppSettings::default()
+        };
+        let _ =
+            live.sources(&settings)
+                .environmental
+                .unwrap()
+                .fetch(&nyc(), false, true, false, false);
+        let log = http.request_log();
+        let headers = http.header_log();
+        assert!(!log.iter().any(|u| u.starts_with(google)));
+        let i = log
+            .iter()
+            .position(|u| u.starts_with(atmospore))
+            .expect("Atmospore asked");
+        assert!(headers[i].contains(&("x-api-key".into(), "akey".into())));
     }
 
     #[test]

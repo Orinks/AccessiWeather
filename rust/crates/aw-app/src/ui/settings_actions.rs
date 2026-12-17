@@ -14,6 +14,8 @@ use aw_core::model::WeatherData;
 use aw_core::sound_events::LEGACY_SOUND_EVENT_KEYS;
 use aw_core::Location;
 use aw_providers::environmental::airnow::AirNowClient;
+use aw_providers::environmental::atmospore::AtmosporeClient;
+use aw_providers::environmental::google_pollen::GooglePollenClient;
 use aw_providers::environmental::openaq::OpenAqClient;
 use aw_providers::pirateweather::PirateWeatherClient;
 use aw_providers::{HttpClient, ReqwestClient};
@@ -241,6 +243,22 @@ pub(crate) fn validate_airnow_key(key: &str) -> Result<(), String> {
 /// `OpenAqClient::validate_api_key`. Runs on a worker thread.
 pub(crate) fn validate_openaq_key(key: &str) -> Result<(), String> {
     match OpenAqClient::new(http_client()?, key, "AccessiWeather/2.0").validate_api_key() {
+        (true, _) => Ok(()),
+        (false, error) => Err(error.unwrap_or_else(|| "None".into())),
+    }
+}
+
+/// `GooglePollenClient::validate_api_key`. Runs on a worker thread.
+pub(crate) fn validate_google_pollen_key(key: &str) -> Result<(), String> {
+    match GooglePollenClient::new(http_client()?, key, "AccessiWeather/2.0").validate_api_key() {
+        (true, _) => Ok(()),
+        (false, error) => Err(error.unwrap_or_else(|| "None".into())),
+    }
+}
+
+/// `AtmosporeClient::validate_api_key`. Runs on a worker thread.
+pub(crate) fn validate_atmospore_key(key: &str) -> Result<(), String> {
+    match AtmosporeClient::new(http_client()?, key, "AccessiWeather/2.0").validate_api_key() {
         (true, _) => Ok(()),
         (false, error) => Err(error.unwrap_or_else(|| "None".into())),
     }

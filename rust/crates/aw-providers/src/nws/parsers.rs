@@ -236,19 +236,23 @@ pub fn parse_alerts(data: &Value) -> Result<WeatherAlerts, Malformed> {
         .filter(|v| !v.is_null())
         .map(py_str);
 
-        let references = match &props["references"] {
-            Value::Array(refs) => refs
+        let mut references = Vec::new();
+        let mut reference_sent_times = std::collections::BTreeMap::new();
+        for reference in props["references"].as_array().into_iter().flatten() {
+            if let Some(id) = ["identifier", "@id", "id"]
                 .iter()
-                .filter(|r| r.is_object())
-                .filter_map(|r| {
-                    ["identifier", "@id", "id"]
-                        .iter()
-                        .find_map(|k| r.get(*k).filter(|v| truthy(v)))
-                        .map(py_str)
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+                .find_map(|k| reference.get(*k).filter(|v| truthy(v)))
+                .map(py_str)
+            {
+                if let Some(sent) = reference["sent"]
+                    .as_str()
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                {
+                    reference_sent_times.insert(id.clone(), sent);
+                }
+                references.push(id);
+            }
+        }
 
         let areas = match &props["areaDesc"] {
             Value::String(desc) => desc
@@ -312,6 +316,7 @@ pub fn parse_alerts(data: &Value) -> Result<WeatherAlerts, Malformed> {
         alert.effective = strict_time(&props["effective"], "effective time")?;
         alert.areas = areas;
         alert.references = references;
+        alert.reference_sent_times = reference_sent_times;
         alert.id = id;
         alert.source = Some("NWS".into());
         alert.message_type = opt_str(props, "messageType");
@@ -656,7 +661,7 @@ mod tests {
             {"properties": {"@id": "at-id-based-id"}},
             {"properties": {
                 "id": "urn:oid:2.49.0.1.840.0.123",
-                "references": [{"identifier": "ref-A"}, {"@id": "ref-B"}, {"id": "ref-C"}, "junk"],
+                "references": [{"identifier": "ref-A"}, {"@id": "https://api.weather.gov/alerts/ref-B", "sent": "2026-01-24T11:00:00-05:00"}, {"id": "ref-C", "sent": "2026-01-24T12:00:00Z"}, "junk"],
                 "areaDesc": "County A;County B; County C ",
                 "affectedZones": ["https://api.weather.gov/zones/county/TXC121",
                                   "https://api.weather.gov/zones/forecast/TXZ119", 5, ""],
@@ -672,7 +677,12 @@ mod tests {
         assert_eq!(alerts[1].id.as_deref(), Some("at-id-based-id"));
         let a = &alerts[2];
         assert_eq!(a.id, None, "properties.id is not an alert id source");
-        assert_eq!(a.references, ["ref-A", "ref-B", "ref-C"]);
+        assert_eq!(
+            a.references,
+            ["ref-A", "https://api.weather.gov/alerts/ref-B", "ref-C"]
+        );
+        assert_eq!(a.reference_sent_times.len(), 2);
+        assert_eq!(a.notification_key(), "ref-C");
         assert_eq!(a.areas, ["County A", "County B", "County C"]);
         assert_eq!(a.affected_zones, ["TXC121", "TXZ119"]);
         assert_eq!(a.same_codes, ["048121", "48122"]);

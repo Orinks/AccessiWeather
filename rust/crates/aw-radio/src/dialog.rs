@@ -75,6 +75,7 @@ pub mod labels {
     pub const SET_AS_PREFERRED: &str = "Set as Preferred";
     pub const FAVORITE: &str = "Favorite";
     pub const REMOVE_FAVORITE: &str = "Remove Favorite";
+    pub const OPEN_ON_BROADCASTIFY: &str = "Open on Broadcastify";
     pub const VOLUME: &str = "Volume:";
     /// The Close button (`wx.ID_CLOSE`).
     pub const CLOSE: &str = "Close";
@@ -332,6 +333,9 @@ pub struct DialogView {
     pub prefer_enabled: bool,
     pub favorite_label: String,
     pub favorite_enabled: bool,
+    /// The selected station's Broadcastify feed page, for "Open on
+    /// Broadcastify"; `None` disables the button.
+    pub broadcastify_url: Option<String>,
     /// Volume slider, 0–100.
     pub volume: u32,
     pub status: String,
@@ -431,6 +435,7 @@ impl RadioDialog {
             prefer_enabled: false,
             favorite_label: labels::FAVORITE.into(),
             favorite_enabled: false,
+            broadcastify_url: None,
             volume: 100,
             status: "Ready".into(),
         };
@@ -911,6 +916,7 @@ impl RadioDialog {
         inner.view.station_selection = selection.filter(|i| *i < count);
     }
 
+    /// Favorite and Open on Broadcastify follow the selected station.
     fn update_favorite_button_state(&self) {
         // Read and write under one lock: a station load can finish on the
         // worker while a UI-thread action (Favorite, a new selection) runs.
@@ -924,6 +930,9 @@ impl RadioDialog {
                 .is_favorite_station(&s.call_sign)
         });
         inner.view.favorite_enabled = station.is_some();
+        inner.view.broadcastify_url = station
+            .as_ref()
+            .and_then(|s| crate::broadcastify::feed_page_url(&s.call_sign));
         inner.view.favorite_label = if favorite {
             labels::REMOVE_FAVORITE
         } else {
@@ -1020,11 +1029,16 @@ impl RadioDialog {
         let urls = self.deps.url_provider.get_stream_urls(&call_sign);
         if urls.is_empty() {
             self.set_status(&format!("No stream available for {call_sign}"));
+            let hint = if crate::broadcastify::feed_page_url(&call_sign).is_some() {
+                "Broadcastify carries this station. Choose Open on Broadcastify to listen \
+                 in your web browser."
+            } else {
+                "Not all NOAA Weather Radio stations have online streams."
+            };
             (self.on_event)(DialogEvent::ShowMessage {
                 title: labels::STREAM_NOT_AVAILABLE_TITLE.into(),
                 message: format!(
-                    "No online stream is available for station {call_sign} ({}).\n\nNot all \
-                     NOAA Weather Radio stations have online streams.",
+                    "No online stream is available for station {call_sign} ({}).\n\n{hint}",
                     station.name
                 ),
             });

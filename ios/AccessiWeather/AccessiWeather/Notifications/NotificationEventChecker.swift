@@ -11,6 +11,10 @@ struct EventNotificationSettings: Equatable {
     var discussionUpdates: Bool
     var hazardousWeatherOutlook: Bool
     var specialWeatherStatements: Bool
+    var spcMcd: Bool = false
+    var wpcMpd: Bool = false
+    var spcOutlookUpgrade: Bool = false
+    var wpcEroUpgrade: Bool = false
     var precipitationStart: Bool
     var precipitationStop: Bool
 }
@@ -25,6 +29,12 @@ struct NotificationEventState: Codable, Equatable {
     var hwoHash: String?
     var hwoText: String?
     var spsProductIDs: [String]?
+    var spcMCDIDs: [String]?
+    var wpcMPDIDs: [String]?
+    var spcOutlookRank: Int?
+    var spcOutlookThreshold: String?
+    var wpcERORank: Int?
+    var wpcEROThreshold: String?
     var minutelySignature: String?
     var lastHWONotified: Date?
     var lastSPSNotified: Date?
@@ -129,6 +139,183 @@ struct NotificationEventState: Codable, Equatable {
         let unit = minutes == 1 ? "minute" : "minutes"
         let title = "\(Self.precipitationLabel(precipType)) \(type) in \(minutes) \(unit)"
         return NotificationEvent(kind: starting ? "minutely_precipitation_start" : "minutely_precipitation_stop", title: title, body: "\(title) for \(locationName).")
+    }
+
+    // MARK: - Point-based IEM Discussions & Outlooks
+
+    private struct ParsedIEMBlock {
+        var number: String?
+        var productID: String?
+        var category: String?
+        var threshold: String?
+        var valid: String?
+        var issued: String?
+        var concerning: String?
+        var watchProb: String?
+
+        var discussionID: String? { productID ?? number ?? issued ?? valid }
+    }
+
+    private static func parseIEMBlocks(_ text: String) -> [ParsedIEMBlock] {
+        var blocks: [ParsedIEMBlock] = []
+        var current: ParsedIEMBlock?
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                if let block = current {
+                    blocks.append(block)
+                    current = nil
+                }
+                continue
+            }
+            if (line.hasPrefix("Product ") || line.hasPrefix("Discussion ") || line.hasPrefix("Outlook ")) && line.hasSuffix(":") {
+                if let block = current { blocks.append(block) }
+                current = ParsedIEMBlock()
+                continue
+            }
+            guard current != nil, let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !val.isEmpty else { continue }
+            switch key {
+            case "Number": current?.number = val
+            case "Product ID": current?.productID = val
+            case "Category": current?.category = val
+            case "Threshold": current?.threshold = val
+            case "Valid": current?.valid = val
+            case "Issued": current?.issued = val
+            case "Concerning": current?.concerning = val
+            case "Watch probability": current?.watchProb = val
+            default: break
+            }
+        }
+        if let block = current { blocks.append(block) }
+        return blocks
+    }
+
+    private static func spcOutlookRankInfo(_ threshold: String) -> (rank: Int, label: String)? {
+        switch threshold.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "TSTM": return (1, "General Thunderstorms")
+        case "MRGL": return (2, "Marginal Risk")
+        case "SLGT": return (3, "Slight Risk")
+        case "ENH": return (4, "Enhanced Risk")
+        case "MDT": return (5, "Moderate Risk")
+        case "HIGH": return (6, "High Risk")
+        default: return nil
+        }
+    }
+
+    private static func wpcERORankInfo(_ threshold: String) -> (rank: Int, label: String)? {
+        switch threshold.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "MRGL": return (1, "Marginal Risk")
+        case "SLGT": return (2, "Slight Risk")
+        case "MDT": return (3, "Moderate Risk")
+        case "HIGH": return (4, "High Risk")
+        default: return nil
+        }
+    }
+
+    mutating func checkSPCMCD(summary: IEMPointSummary, locationName: String, enabled: Bool) -> NotificationEvent? {
+        let blocks = summary.isActive ? Self.parseIEMBlocks(summary.text) : []
+        let activeIDs = Array(Set(blocks.compactMap(\.discussionID))).sorted()
+        guard let prevIDs = spcMCDIDs else {
+            spcMCDIDs = activeIDs
+            return nil
+        }
+        let prevSet = Set(prevIDs)
+        let fresh = blocks.filter { block in
+            guard let id = block.discussionID else { return false }
+            return !prevSet.contains(id)
+        }
+        spcMCDIDs = activeIDs
+        guard enabled, let first = fresh.first else { return nil }
+        let label = first.number.map { "SPC Mesoscale Discussion #\($0)" } ?? "SPC Mesoscale Discussion"
+        var detail: [String] = []
+        if let concerning = first.concerning { detail.append(concerning) }
+        if let prob = first.watchProb { detail.append("Watch probability: \(prob)") }
+        let body = detail.isEmpty
+            ? "\(label) issued for \(locationName)."
+            : "\(label) for \(locationName): \(detail.joined(separator: ". "))."
+        return NotificationEvent(kind: "spc_mcd", title: "SPC Mesoscale Discussion", body: body)
+    }
+
+    mutating func checkWPCMPD(summary: IEMPointSummary, locationName: String, enabled: Bool) -> NotificationEvent? {
+        let blocks = summary.isActive ? Self.parseIEMBlocks(summary.text) : []
+        let activeIDs = Array(Set(blocks.compactMap(\.discussionID))).sorted()
+        guard let prevIDs = wpcMPDIDs else {
+            wpcMPDIDs = activeIDs
+            return nil
+        }
+        let prevSet = Set(prevIDs)
+        let fresh = blocks.filter { block in
+            guard let id = block.discussionID else { return false }
+            return !prevSet.contains(id)
+        }
+        wpcMPDIDs = activeIDs
+        guard enabled, let first = fresh.first else { return nil }
+        let label = first.number.map { "WPC Mesoscale Precipitation Discussion #\($0)" } ?? "WPC Mesoscale Precipitation Discussion"
+        let body = first.concerning.map { "\(label) for \(locationName): \($0)." }
+            ?? "\(label) issued for \(locationName)."
+        return NotificationEvent(kind: "wpc_mpd", title: "WPC Precipitation Discussion", body: body)
+    }
+
+    mutating func checkSPCOutlookUpgrade(summary: IEMPointSummary, locationName: String, enabled: Bool) -> NotificationEvent? {
+        let blocks = summary.isActive ? Self.parseIEMBlocks(summary.text) : []
+        let best = blocks
+            .filter { $0.category == nil || $0.category?.caseInsensitiveCompare("CATEGORICAL") == .orderedSame }
+            .compactMap { block -> (rank: Int, threshold: String, label: String)? in
+                guard let raw = block.threshold, let info = Self.spcOutlookRankInfo(raw) else { return nil }
+                return (info.rank, raw.uppercased(), info.label)
+            }
+            .max(by: { $0.rank < $1.rank })
+
+        let curRank = best?.rank ?? 0
+        let curThreshold = best?.threshold
+        guard let prevRank = spcOutlookRank else {
+            spcOutlookRank = curRank
+            spcOutlookThreshold = curThreshold
+            return nil
+        }
+        let prevThreshold = spcOutlookThreshold
+        spcOutlookRank = curRank
+        spcOutlookThreshold = curThreshold
+        guard enabled, let best, best.rank > prevRank, best.rank >= 2 else { return nil }
+        let body: String
+        if let prevThreshold, let prevInfo = Self.spcOutlookRankInfo(prevThreshold), prevInfo.rank > 0 {
+            body = "SPC Day 1 Convective Outlook for \(locationName) upgraded from \(prevInfo.label) to \(best.label) (\(best.threshold))."
+        } else {
+            body = "SPC Day 1 Convective Outlook for \(locationName) upgraded to \(best.label) (\(best.threshold))."
+        }
+        return NotificationEvent(kind: "spc_outlook_upgrade", title: "SPC Convective Outlook Upgraded", body: body)
+    }
+
+    mutating func checkWPCEROUpgrade(summary: IEMPointSummary, locationName: String, enabled: Bool) -> NotificationEvent? {
+        let blocks = summary.isActive ? Self.parseIEMBlocks(summary.text) : []
+        let best = blocks
+            .compactMap { block -> (rank: Int, threshold: String, label: String)? in
+                guard let raw = block.threshold, let info = Self.wpcERORankInfo(raw) else { return nil }
+                return (info.rank, raw.uppercased(), info.label)
+            }
+            .max(by: { $0.rank < $1.rank })
+
+        let curRank = best?.rank ?? 0
+        let curThreshold = best?.threshold
+        guard let prevRank = wpcERORank else {
+            wpcERORank = curRank
+            wpcEROThreshold = curThreshold
+            return nil
+        }
+        let prevThreshold = wpcEROThreshold
+        wpcERORank = curRank
+        wpcEROThreshold = curThreshold
+        guard enabled, let best, best.rank > prevRank, best.rank >= 1 else { return nil }
+        let body: String
+        if let prevThreshold, let prevInfo = Self.wpcERORankInfo(prevThreshold), prevInfo.rank > 0 {
+            body = "WPC Day 1 Excessive Rainfall Outlook for \(locationName) upgraded from \(prevInfo.label) to \(best.label) (\(best.threshold))."
+        } else {
+            body = "WPC Day 1 Excessive Rainfall Outlook for \(locationName) upgraded to \(best.label) (\(best.threshold))."
+        }
+        return NotificationEvent(kind: "wpc_ero_upgrade", title: "Excessive Rainfall Outlook Upgraded", body: body)
     }
 
     // MARK: - Helpers

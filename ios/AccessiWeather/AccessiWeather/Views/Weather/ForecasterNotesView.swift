@@ -1,17 +1,102 @@
 import SwiftUI
 
+enum ForecasterProductCategory: String, CaseIterable, Identifiable {
+    case core = "Core Discussions"
+    case pointOutlooks = "Point-Based Risk Outlooks"
+    case summaries = "Local Summaries & Reports"
+    case specialized = "Fire, Hydrology & Marine"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    var products: [ForecasterProduct] {
+        ForecasterProduct.allCases.filter { $0.category == self }
+    }
+}
+
 enum ForecasterProduct: String, CaseIterable, Identifiable {
+    // Core Discussions
     case afd = "AFD"
     case hwo = "HWO"
     case sps = "SPS"
 
+    // Point-Based Risk Outlooks (IEM, for exact location coordinates)
+    case spcOutlook = "SPC_OUTLOOK"
+    case spcMCD = "SPC_MCD"
+    case spcWatches = "SPC_WATCHES"
+    case wpcERO = "WPC_ERO"
+    case wpcMPD = "WPC_MPD"
+
+    // Local Summaries & Reports
+    case now = "NOW"
+    case rws = "RWS"
+    case pns = "PNS"
+    case lsr = "LSR"
+    case cli = "CLI"
+
+    // Fire, Hydrology & Marine
+    case fwf = "FWF"
+    case esf = "ESF"
+    case srf = "SRF"
+    case cwf = "CWF"
+    case mws = "MWS"
+    case hls = "HLS"
+    case dgt = "DGT"
+
     var id: String { rawValue }
+
+    static let pointBasedProducts: [ForecasterProduct] = [
+        .spcOutlook, .spcMCD, .spcWatches, .wpcERO, .wpcMPD,
+    ]
+
+    var isPointBased: Bool {
+        category == .pointOutlooks
+    }
+
+    /// Matches desktop's `is_product_in_season`: Hurricane Local Statements run June-November (UTC).
+    func isInSeason(on date: Date = Date()) -> Bool {
+        guard self == .hls else { return true }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let month = calendar.component(.month, from: date)
+        return (6...11).contains(month)
+    }
+
+    var category: ForecasterProductCategory {
+        switch self {
+        case .afd, .hwo, .sps:
+            return .core
+        case .spcOutlook, .spcMCD, .spcWatches, .wpcERO, .wpcMPD:
+            return .pointOutlooks
+        case .now, .rws, .pns, .lsr, .cli:
+            return .summaries
+        case .fwf, .esf, .srf, .cwf, .mws, .hls, .dgt:
+            return .specialized
+        }
+    }
 
     var fullName: String {
         switch self {
         case .afd: return "Area Forecast Discussion"
         case .hwo: return "Hazardous Weather Outlook"
         case .sps: return "Special Weather Statement"
+        case .spcOutlook: return "SPC Day 1 Convective Outlook"
+        case .spcMCD: return "SPC Mesoscale Discussions"
+        case .spcWatches: return "SPC Watches"
+        case .wpcERO: return "WPC Day 1 Excessive Rainfall Outlook"
+        case .wpcMPD: return "WPC Mesoscale Precipitation Discussions"
+        case .now: return "Short Term Forecast"
+        case .rws: return "Regional Weather Summary"
+        case .pns: return "Public Information Statement"
+        case .lsr: return "Local Storm Report"
+        case .cli: return "Daily Climate Report"
+        case .fwf: return "Fire Weather Forecast"
+        case .esf: return "Hydrologic Outlook"
+        case .srf: return "Surf Zone Forecast"
+        case .cwf: return "Coastal Waters Forecast"
+        case .mws: return "Marine Weather Statement"
+        case .hls: return "Hurricane Local Statement"
+        case .dgt: return "Drought Information Statement"
         }
     }
 }
@@ -36,24 +121,50 @@ private struct WeatherReportIdentity: Equatable {
 struct ForecasterNotesView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: SettingsStore
-    let officeID: String
+    let location: SavedLocation?
+    let openedFromNotification: Bool
+    let onDismiss: (() -> Void)?
 
-    @State private var selectedProduct: ForecasterProduct = .afd
+    @State private var resolvedOfficeID: String?
+    @State private var availableProductTypes: Set<String>?
+    @State private var activePointProducts: Set<ForecasterProduct> = []
+    @State private var didCheckPointProducts = false
+    @State private var showAllLocalProducts = false
+    @State private var selectedProduct: ForecasterProduct
     @State private var productResponse: NWSClient.ProductResponse?
     @State private var noProduct = false
     @State private var errorMessage: String?
     @State private var productSummary: String?
     @State private var summaryError: String?
-    @State private var isLoading = false
+    @State private var isLoading = true
     @State private var isSummarizing = false
     @State private var summaryCache: [String: String] = [:]
+
+    init(
+        officeID: String? = nil,
+        location: SavedLocation? = nil,
+        initialProduct: ForecasterProduct = .afd,
+        openedFromNotification: Bool = false,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.location = location
+        self.openedFromNotification = openedFromNotification
+        self.onDismiss = onDismiss
+        _resolvedOfficeID = State(initialValue: officeID)
+        _selectedProduct = State(initialValue: initialProduct)
+    }
 
     private var hasOpenRouterKey: Bool {
         !KeychainStore.read(.openRouter).isEmpty
     }
 
+    private var activeLocation: SavedLocation? {
+        location ?? model.report?.location
+    }
+
     private var currentExplanationIdentity: ForecasterProductIdentity? {
-        guard let productResponse else { return nil }
+        guard let productResponse,
+              let officeID = resolvedOfficeID ?? productResponse.issuingOffice else { return nil }
         return ForecasterProductIdentity(
             productType: selectedProduct.rawValue,
             officeID: officeID,
@@ -61,19 +172,50 @@ struct ForecasterNotesView: View {
         )
     }
 
+    private func visibleProducts(in category: ForecasterProductCategory) -> [ForecasterProduct] {
+        category.products.filter { product in
+            if showAllLocalProducts || product == selectedProduct || product == .afd {
+                return true
+            }
+            if product.isPointBased {
+                return activePointProducts.contains(product)
+            }
+            guard product.isInSeason() else { return false }
+            guard let availableProductTypes else { return true }
+            if product == .cli {
+                return activeLocation?.isInUnitedStates ?? true
+            }
+            return availableProductTypes.contains(product.rawValue)
+        }
+    }
+
+    private var visibleCategories: [ForecasterProductCategory] {
+        ForecasterProductCategory.allCases.filter { !visibleProducts(in: $0).isEmpty }
+    }
+
     var body: some View {
         List {
             Section {
-                Picker("Product", selection: $selectedProduct) {
-                    ForEach(ForecasterProduct.allCases) { product in
-                        Text(product.rawValue)
-                            .accessibilityLabel(product.fullName)
-                            .tag(product)
+                Picker("Discussion", selection: $selectedProduct) {
+                    ForEach(visibleCategories) { category in
+                        Section(category.title) {
+                            ForEach(visibleProducts(in: category)) { product in
+                                Text("\(product.fullName) (\(product.rawValue))")
+                                    .accessibilityLabel(product.fullName)
+                                    .tag(product)
+                            }
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .tint(.primary)
-                .accessibilityLabel("Product")
+                .pickerStyle(.menu)
+                .accessibilityLabel("Local Forecaster Product")
+                Toggle("Show All Local Products", isOn: $showAllLocalProducts)
+                NavigationLink {
+                    NationalProductsView()
+                } label: {
+                    Label("National Center Discussions", systemImage: "map")
+                }
+                .accessibilityHint("Browse WPC, CPC, SPC, NHC, OPC, and NWC national forecast discussions")
             } header: {
                 SectionHeader("Forecaster Product")
             }
@@ -82,13 +224,13 @@ struct ForecasterNotesView: View {
                 ProgressView("Loading \(selectedProduct.fullName)…")
                     .accessibilityElement(children: .combine)
             } else if let errorMessage {
-                ContentUnavailableView(
-                    "Product Unavailable",
+                EmptyStateView(
+                    title: "Product Unavailable",
                     systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage)
+                    description: errorMessage
                 )
             } else if noProduct {
-                Text("No \(selectedProduct.fullName) is currently available from the \(officeID) office.")
+                Text(noProductMessage)
                     .accessibilityElement(children: .combine)
             } else if let productResponse {
                 if let productSummary {
@@ -130,6 +272,22 @@ struct ForecasterNotesView: View {
         }
         .navigationTitle("Forecaster Notes")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let onDismiss {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done", action: onDismiss)
+                        .accessibilityHint("Closes Forecaster Notes")
+                }
+            }
+        }
+        .accessibilityAction(.escape) {
+            onDismiss?()
+        }
+        .onAppear {
+            if openedFromNotification {
+                AccessibilityNotification.ScreenChanged(nil).post()
+            }
+        }
         .onChange(of: currentExplanationIdentity) { _, _ in
             productSummary = nil
             summaryError = nil
@@ -143,18 +301,73 @@ struct ForecasterNotesView: View {
             productSummary = nil
             summaryError = nil
             do {
-                productResponse = try await model.weatherService.latestProduct(
-                    type: selectedProduct.rawValue,
-                    officeID: officeID
-                )
+                if !didCheckPointProducts, let currentLocation = activeLocation, currentLocation.isInUnitedStates {
+                    didCheckPointProducts = true
+                    Task {
+                        let active = await model.weatherService.activePointBasedProducts(for: currentLocation)
+                        await MainActor.run {
+                            activePointProducts = active
+                        }
+                    }
+                }
+                if selectedProduct.isPointBased {
+                    guard let currentLocation = activeLocation else {
+                        noProduct = true
+                        isLoading = false
+                        return
+                    }
+                    let summary = try await model.weatherService.pointBasedProduct(selectedProduct, for: currentLocation)
+                    if summary.isActive {
+                        activePointProducts.insert(selectedProduct)
+                    } else {
+                        activePointProducts.remove(selectedProduct)
+                    }
+                    productResponse = NWSClient.ProductResponse(
+                        id: summary.productID,
+                        issuanceTime: summary.issuedAt,
+                        productText: summary.text,
+                        issuingOffice: summary.center
+                    )
+                    noProduct = false
+                    isLoading = false
+                    return
+                }
+                var activeOfficeID = resolvedOfficeID
+                if activeOfficeID == nil, let location {
+                    if model.report?.location.id == location.id, let reportOffice = model.report?.forecastOfficeID {
+                        activeOfficeID = reportOffice
+                    } else if location.isInUnitedStates {
+                        activeOfficeID = try await model.weatherService.forecastOfficeID(for: location)
+                    }
+                    resolvedOfficeID = activeOfficeID
+                }
+                guard let activeOfficeID else {
+                    noProduct = true
+                    isLoading = false
+                    return
+                }
+                if availableProductTypes == nil {
+                    availableProductTypes = await model.weatherService.availableProductTypes(for: activeOfficeID)
+                }
+                if selectedProduct == .cli {
+                    productResponse = try await model.weatherService.latestDailyClimateReport(
+                        for: activeLocation,
+                        officeID: activeOfficeID
+                    )
+                } else {
+                    productResponse = try await model.weatherService.latestProduct(
+                        type: selectedProduct.rawValue,
+                        officeID: activeOfficeID
+                    )
+                }
                 noProduct = productResponse == nil
                 if selectedProduct == .afd, productResponse != nil {
                     model.sounds.play(.discussionUpdate)
                     if let issuanceTime = productResponse?.issuanceTime {
                         model.recordDiscussionIssuance(
                             issuanceTime,
-                            officeID: officeID,
-                            locationName: model.report?.location.name ?? officeID
+                            officeID: activeOfficeID,
+                            locationName: location?.name ?? model.report?.location.name ?? activeOfficeID
                         )
                     }
                 }
@@ -166,8 +379,20 @@ struct ForecasterNotesView: View {
         }
     }
 
+    private var noProductMessage: String {
+        let place = activeLocation?.name ?? "this location"
+        if selectedProduct.isPointBased {
+            return "No active \(selectedProduct.fullName) is currently available for \(place)."
+        }
+        if let officeID = resolvedOfficeID {
+            return "No \(selectedProduct.fullName) is currently available from the \(officeID) office."
+        }
+        return "No \(selectedProduct.fullName) is available for \(place)."
+    }
+
     @MainActor
     private func explain(product: NWSClient.ProductResponse) async {
+        guard let officeID = resolvedOfficeID ?? product.issuingOffice else { return }
         let identity = ForecasterProductIdentity(
             productType: selectedProduct.rawValue,
             officeID: officeID,

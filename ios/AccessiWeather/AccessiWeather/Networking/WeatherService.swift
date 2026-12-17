@@ -135,6 +135,91 @@ actor WeatherService {
         return report
     }
 
+    private var cliLocationsCache: (locations: Set<String>, storedAt: Date)?
+    private var officeProductTypesCache: [String: (types: Set<String>, storedAt: Date)] = [:]
+
+    /// Product codes published by `officeID`, cached for 1 hour. Returns `nil` on fetch failure.
+    func availableProductTypes(for officeID: String) async -> Set<String>? {
+        let key = officeID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !key.isEmpty else { return nil }
+        if let cached = officeProductTypesCache[key], Date().timeIntervalSince(cached.storedAt) < 3600 {
+            return cached.types
+        }
+        guard let fetched = try? await nws.officeProductTypes(officeID: key), !fetched.isEmpty else {
+            return nil
+        }
+        officeProductTypesCache[key] = (fetched, Date())
+        return fetched
+    }
+
+    private let iem = IEMClient()
+    private var pointProductCache: [String: (summary: IEMPointSummary, storedAt: Date)] = [:]
+
+    static func isCachedPointSummaryValid(
+        _ summary: IEMPointSummary,
+        storedAt: Date,
+        now: Date = Date()
+    ) -> Bool {
+        guard now.timeIntervalSince(storedAt) < 300 else { return false }
+        if let expiresAt = summary.expiresAt, now >= expiresAt {
+            return false
+        }
+        return true
+    }
+
+    /// Fetches a point-based SPC or WPC outlook/discussion/watch for `location`'s exact coordinates,
+    /// cached for up to 5 minutes (matching desktop's `DEFAULT_TTL = 300`) or until the active
+    /// product's expiration time, whichever comes first.
+    func pointBasedProduct(
+        _ product: ForecasterProduct,
+        for location: SavedLocation
+    ) async throws -> IEMPointSummary {
+        let coordKey = String(format: "%.4f,%.4f", locale: Locale(identifier: "en_US_POSIX"), location.latitude, location.longitude)
+        let key = "\(product.rawValue)|\(coordKey)"
+        let now = Date()
+        if let cached = pointProductCache[key],
+           Self.isCachedPointSummaryValid(cached.summary, storedAt: cached.storedAt, now: now) {
+            return cached.summary
+        }
+        let summary: IEMPointSummary
+        switch product {
+        case .spcOutlook:
+            summary = try await iem.spcOutlook(latitude: location.latitude, longitude: location.longitude)
+        case .spcMCD:
+            summary = try await iem.spcMCDs(latitude: location.latitude, longitude: location.longitude)
+        case .spcWatches:
+            summary = try await iem.spcWatches(latitude: location.latitude, longitude: location.longitude)
+        case .wpcERO:
+            summary = try await iem.wpcOutlook(latitude: location.latitude, longitude: location.longitude)
+        case .wpcMPD:
+            summary = try await iem.wpcMPDs(latitude: location.latitude, longitude: location.longitude)
+        default:
+            throw WeatherError.unsupported("\(product.fullName) is not a point-based IEM product.")
+        }
+        pointProductCache[key] = (summary, Date())
+        return summary
+    }
+
+    /// Checks all 5 point-based SPC/WPC IEM products concurrently for `location`'s exact coordinates
+    /// and returns those currently active (matching desktop's `resolve_active_iem_tabs`).
+    func activePointBasedProducts(for location: SavedLocation) async -> Set<ForecasterProduct> {
+        guard location.isInUnitedStates else { return [] }
+        let candidates = ForecasterProduct.pointBasedProducts
+        return await withTaskGroup(of: (ForecasterProduct, Bool).self) { group in
+            for product in candidates {
+                group.addTask {
+                    let isActive = (try? await self.pointBasedProduct(product, for: location).isActive) ?? false
+                    return (product, isActive)
+                }
+            }
+            var active: Set<ForecasterProduct> = []
+            for await (product, isActive) in group where isActive {
+                active.insert(product)
+            }
+            return active
+        }
+    }
+
     func latestProduct(type: String, officeID: String) async throws -> NWSClient.ProductResponse? {
         let key = "\(type.uppercased())|\(officeID.uppercased())"
         if let cached = productCache[key], Date().timeIntervalSince(cached.storedAt) < WeatherService.cacheLifetime {
@@ -143,6 +228,54 @@ actor WeatherService {
         let product = try await nws.latestProduct(type: type, officeID: officeID)
         productCache[key] = (product, Date())
         return product
+    }
+
+    /// Resolves the nearest NWS climate reporting station for `CLI` (e.g. `KPHL` -> `PHL`
+    /// rather than WFO `PHI`), matching desktop's `get_daily_climate_report_for_location`.
+    func latestDailyClimateReport(for location: SavedLocation?, officeID: String) async throws -> NWSClient.ProductResponse? {
+        var candidates: [String] = []
+        var seen: Set<String> = []
+        func appendCandidate(_ raw: String) {
+            let normalized = NWSClient.normalizeClimateStation(raw)
+            if !normalized.isEmpty, seen.insert(normalized).inserted {
+                candidates.append(normalized)
+            }
+        }
+
+        if let location, location.isInUnitedStates,
+           let point = try? await nws.point(latitude: location.latitude, longitude: location.longitude),
+           let stationsURL = point.observationStations,
+           let stations = try? await nws.stations(url: stationsURL) {
+            for station in stations {
+                appendCandidate(station.stationIdentifier)
+            }
+        }
+        appendCandidate(officeID)
+
+        let cliLocations: Set<String>
+        if let cached = cliLocationsCache, Date().timeIntervalSince(cached.storedAt) < 3600 {
+            cliLocations = cached.locations
+        } else if let fetched = try? await nws.productLocations(type: "CLI") {
+            cliLocationsCache = (fetched, Date())
+            cliLocations = fetched
+        } else {
+            cliLocations = []
+        }
+
+        let ordered: [String]
+        if !cliLocations.isEmpty {
+            let matching = candidates.filter { cliLocations.contains($0) }
+            ordered = matching.isEmpty ? Array(candidates.prefix(3)) : matching
+        } else {
+            ordered = Array(candidates.prefix(3))
+        }
+
+        for station in ordered {
+            if let product = try await latestProduct(type: "CLI", officeID: station) {
+                return product
+            }
+        }
+        return nil
     }
 
     private var officeCache: [String: String] = [:]

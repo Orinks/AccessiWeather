@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
     @Published var hasOpenRouterKey = !KeychainStore.read(.openRouter).isEmpty
 
     @Published var alertToOpen: AlertOpenRequest?
+    @Published var forecasterRoute: ForecasterNotesRoute?
     var notificationState: NotificationState
     let notificationStateURL: URL
     var autoRefreshTask: Task<Void, Never>?
@@ -28,6 +29,7 @@ final class AppModel: ObservableObject {
     private var autoTuneStopTask: Task<Void, Never>?
     private var radioGenerationCancellable: AnyCancellable?
     private var radioAutoTuneSettingCancellable: AnyCancellable?
+    private var hasPlayedStartupSound = false
 
     init(
         settings: SettingsStore? = nil,
@@ -73,6 +75,8 @@ final class AppModel: ObservableObject {
         locationStore.add(location)
         if locationStore.locations.count == 1 || settings.selectedLocationID == nil {
             select(location)
+        } else {
+            Task { await syncPush() }
         }
     }
 
@@ -82,7 +86,18 @@ final class AppModel: ObservableObject {
         if let selected = settings.selectedLocationID, removedIDs.contains(selected) {
             settings.selectedLocationID = locationStore.locations.first?.id
             report = nil
-            if selectedLocation != nil { Task { await refresh() } }
+            if selectedLocation != nil {
+                Task { await refresh() }
+            }
+        }
+        Task { await syncPush() }
+    }
+
+    func handleForegroundActive() {
+        sounds.installNotificationSounds()
+        if !hasPlayedStartupSound {
+            hasPlayedStartupSound = true
+            sounds.play(.startup)
         }
     }
 
@@ -173,7 +188,11 @@ final class AppModel: ObservableObject {
             if hadReport, let strongest = fresh.alerts.first(where: { newAlertIDs.contains($0.id) }) {
                 // The notification already plays this alert's cue.
                 if !notifiedAlertIDs.contains(strongest.id) {
-                    sounds.play(SoundEvent.forSeverity(strongest.severity))
+                    sounds.playAlert(event: strongest.event, severity: strongest.severity)
+                }
+            } else if hadReport, let updated = changes.updated.first {
+                if !notifiedAlertIDs.contains(updated.id) {
+                    sounds.play(.alertUpdated)
                 }
             } else {
                 sounds.play(.dataUpdated)

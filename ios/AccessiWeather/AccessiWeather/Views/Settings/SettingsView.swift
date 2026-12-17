@@ -120,6 +120,9 @@ struct SettingsView: View {
                 Toggle("Alerts with unknown severity", isOn: $settings.notifyUnknown)
             }
             .disabled(!settings.alertNotificationsEnabled)
+            .onChange(of: alertPushSettingsKey) { _, _ in
+                Task { await model.syncPush() }
+            }
             Stepper(value: $settings.updateIntervalMinutes, in: 5...120, step: 5) {
                 LabeledContent("Check for updates every", value: "\(settings.updateIntervalMinutes) minutes")
             }
@@ -143,6 +146,10 @@ struct SettingsView: View {
             Toggle("Area Forecast Discussion updates", isOn: notificationToggle($settings.notifyDiscussionUpdates))
             Toggle("Hazardous Weather Outlook updates", isOn: notificationToggle($settings.notifyHazardousWeatherOutlook))
             Toggle("New Special Weather Statements", isOn: notificationToggle($settings.notifySpecialWeatherStatements))
+            Toggle("SPC Mesoscale Discussions (MCD)", isOn: notificationToggle($settings.notifySpcMcd))
+            Toggle("WPC Mesoscale Precipitation Discussions (MPD)", isOn: notificationToggle($settings.notifyWpcMpd))
+            Toggle("SPC Convective Outlook upgrades", isOn: notificationToggle($settings.notifySpcOutlookUpgrade))
+            Toggle("WPC Excessive Rainfall Outlook upgrades", isOn: notificationToggle($settings.notifyWpcEroUpgrade))
             Toggle("Precipitation starting soon", isOn: notificationToggle($settings.notifyPrecipitationStart))
             Toggle("Precipitation stopping soon", isOn: notificationToggle($settings.notifyPrecipitationStop))
         } header: {
@@ -152,18 +159,33 @@ struct SettingsView: View {
         }
     }
 
+    private var alertPushSettingsKey: [Bool] {
+        [
+            settings.alertsForAllLocations,
+            settings.notifyExtreme,
+            settings.notifySevere,
+            settings.notifyModerate,
+            settings.notifyMinor,
+            settings.notifyUnknown,
+        ]
+    }
+
     /// A toggle binding that asks for notification permission when switched on.
     private func notificationToggle(_ binding: Binding<Bool>) -> Binding<Bool> {
         Binding(
             get: { binding.wrappedValue },
             set: { enabled in
                 binding.wrappedValue = enabled
-                guard enabled else { return }
+                guard enabled else {
+                    Task { await model.syncPush() }
+                    return
+                }
                 Task {
                     if !(await model.requestNotificationPermission()) {
                         binding.wrappedValue = false
                         notificationPermissionDenied = true
                     }
+                    await model.syncPush()
                 }
             }
         )
@@ -171,7 +193,13 @@ struct SettingsView: View {
 
     private var soundsSection: some View {
         Section {
-            Toggle("Play sounds", isOn: $settings.soundEnabled)
+            Toggle("Play sounds", isOn: Binding(
+                get: { settings.soundEnabled },
+                set: { enabled in
+                    settings.soundEnabled = enabled
+                    model.sounds.installNotificationSounds()
+                }
+            ))
             Button {
                 isShowingSoundEvents = true
             } label: {
@@ -201,6 +229,7 @@ struct SettingsView: View {
         return HStack {
             Button {
                 settings.soundPackID = pack.id
+                model.sounds.installNotificationSounds()
             } label: {
                 HStack {
                     VStack(alignment: .leading) {
@@ -285,6 +314,8 @@ struct SettingsView: View {
                 KeychainStore.write(newValue, for: key)
                 if key == .openRouter {
                     model.refreshKeyStatus()
+                } else if key == .pirateWeather {
+                    Task { await model.syncPush() }
                 }
             }
     }

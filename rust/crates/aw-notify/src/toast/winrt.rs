@@ -658,9 +658,7 @@ mod tests {
         doc.LoadXml(&HSTRING::from(xml)).unwrap();
         let root = doc.DocumentElement().unwrap();
         assert_eq!(
-            root.GetAttribute(&HSTRING::from("launch"))
-                .unwrap()
-                .to_string(),
+            root.GetAttribute(&HSTRING::from("launch")).unwrap(),
             "accessiweather-toast:kind=alert_details&alert_id=urn%3Aoid%3A1%26x"
         );
         assert!(ToastNotification::CreateToastNotification(&doc).is_ok());

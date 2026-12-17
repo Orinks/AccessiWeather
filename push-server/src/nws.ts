@@ -2,9 +2,16 @@ import { parseAlerts, zonesFromPoint, type NwsAlert } from "./alerts";
 import { parsePirate } from "./events";
 
 const BASE = "https://api.weather.gov";
+const IEM_BASE = "https://mesonet.agron.iastate.edu";
 
 function nwsGet(userAgent: string, path: string, accept = "application/geo+json"): Promise<Response> {
   return fetch(BASE + path, { headers: { "User-Agent": userAgent, Accept: accept } });
+}
+
+async function iemGet(userAgent: string, path: string): Promise<unknown> {
+  const response = await fetch(IEM_BASE + path, { headers: { "User-Agent": userAgent, Accept: "application/json" } });
+  if (!response.ok) throw new Error(`IEM HTTP ${response.status}`);
+  return response.json();
 }
 
 /** UGC zones and forecast office for a point; empty when NWS doesn't cover it (outside the US). */
@@ -48,4 +55,22 @@ export async function pirateForecast(key: string, latitude: number, longitude: n
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Pirate Weather HTTP ${response.status}`);
   return parsePirate(await response.json());
+}
+
+const coord = (value: number) => value.toFixed(4);
+
+export function iemSpcMcds(userAgent: string, latitude: number, longitude: number): Promise<unknown> {
+  return iemGet(userAgent, `/json/spcmcd.py?lat=${coord(latitude)}&lon=${coord(longitude)}&fmt=json`);
+}
+
+export function iemWpcMpds(userAgent: string, latitude: number, longitude: number): Promise<unknown> {
+  return iemGet(userAgent, `/json/wpcmpd.py?lat=${coord(latitude)}&lon=${coord(longitude)}&fmt=json`);
+}
+
+export function iemSpcOutlook(userAgent: string, latitude: number, longitude: number): Promise<unknown> {
+  return iemGet(userAgent, `/json/spcoutlook.py?lat=${coord(latitude)}&lon=${coord(longitude)}&day=1&fmt=json&current=1`);
+}
+
+export function iemWpcOutlook(userAgent: string, latitude: number, longitude: number): Promise<unknown> {
+  return iemGet(userAgent, `/json/wpcoutlook.py?lat=${coord(latitude)}&lon=${coord(longitude)}&day=1&fmt=json&last=1&time=current`);
 }

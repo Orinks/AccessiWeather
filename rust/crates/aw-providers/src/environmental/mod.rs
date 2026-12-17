@@ -3,6 +3,8 @@
 //! pollen and forecast APIs plus AirNow for current U.S. AQI).
 
 pub mod airnow;
+pub mod atmospore;
+pub mod google_pollen;
 pub mod openaq;
 
 use std::sync::{Arc, RwLock};
@@ -13,6 +15,7 @@ use aw_core::model::{
     PollutantReading, ReadingKind, Timestamp,
 };
 use aw_core::py;
+use aw_core::settings::PollenSource;
 use chrono::{Duration, FixedOffset, NaiveDateTime, TimeZone, Timelike};
 use serde_json::Value;
 
@@ -20,6 +23,8 @@ use crate::http::{build_url, HttpClient};
 use crate::openmeteo::mapper::map_hourly_uv_index;
 
 pub use airnow::{AirNowClient, AirNowObservation};
+pub use atmospore::{AtmosporeClient, AtmosporeReading};
+pub use google_pollen::{GooglePollenClient, GooglePollenReading};
 pub use openaq::{OpenAqClient, OpenAqStation};
 
 pub const AIR_QUALITY_ENDPOINT: &str = "https://air-quality-api.open-meteo.com/v1/air-quality";
@@ -28,6 +33,9 @@ pub const FORECAST_ENDPOINT: &str = "https://api.open-meteo.com/v1/forecast";
 const AIRNOW_SOURCE: &str = "EPA AirNow and participating agencies";
 const OPENMETEO_AQ_SOURCE: &str = "Open-Meteo Air Quality";
 const OPENAQ_SOURCE: &str = "OpenAQ";
+const GOOGLE_POLLEN_SOURCE: &str = "Google Pollen";
+const ATMOSPORE_SOURCE: &str = "Atmospore";
+const OPENMETEO_POLLEN_SOURCE: &str = "Open-Meteo Pollen";
 /// Provider names on [`AirQualityProvenance`].
 const AIRNOW_PROVIDER: &str = "AirNow";
 const OPENMETEO_PROVIDER: &str = "Open-Meteo";
@@ -69,6 +77,8 @@ pub struct FetchOptions {
     /// Ask for every pollutant's concentration and sub-index, and fill
     /// `pollutant_readings` and `air_quality_provenance`.
     pub pollutant_detail: bool,
+    /// The "Pollen source" setting.
+    pub pollen_source: PollenSource,
 }
 
 impl Default for FetchOptions {
@@ -82,6 +92,7 @@ impl Default for FetchOptions {
             prefer_airnow: false,
             aqi_preference: AqiPreference::Auto,
             pollutant_detail: true,
+            pollen_source: PollenSource::Auto,
         }
     }
 }
@@ -91,6 +102,8 @@ pub struct EnvironmentalDataClient {
     pub user_agent: String,
     airnow: RwLock<Arc<AirNowClient>>,
     openaq: RwLock<Arc<OpenAqClient>>,
+    google_pollen: RwLock<Arc<GooglePollenClient>>,
+    atmospore: RwLock<Arc<AtmosporeClient>>,
 }
 
 fn is_sequence(value: Option<&Value>) -> bool {
@@ -253,17 +266,33 @@ impl EnvironmentalDataClient {
     pub fn new(http: Arc<dyn HttpClient>, user_agent: &str, airnow_api_key: &str) -> Self {
         let airnow = Arc::new(AirNowClient::new(http.clone(), airnow_api_key, user_agent));
         let openaq = Arc::new(OpenAqClient::new(http.clone(), "", user_agent));
+        let google_pollen = Arc::new(GooglePollenClient::new(http.clone(), "", user_agent));
+        let atmospore = Arc::new(AtmosporeClient::new(http.clone(), "", user_agent));
         Self {
             http,
             user_agent: user_agent.to_string(),
             airnow: RwLock::new(airnow),
             openaq: RwLock::new(openaq),
+            google_pollen: RwLock::new(google_pollen),
+            atmospore: RwLock::new(atmospore),
         }
     }
 
     /// Ask OpenAQ for observed station readings with `api_key`.
     pub fn with_openaq_key(self, api_key: &str) -> Self {
         self.set_openaq_api_key(api_key);
+        self
+    }
+
+    /// Ask Google Pollen API for daily pollen forecasts with `api_key`.
+    pub fn with_google_pollen_key(self, api_key: &str) -> Self {
+        self.set_google_pollen_api_key(api_key);
+        self
+    }
+
+    /// Ask Atmospore for daily pollen forecasts with `api_key`.
+    pub fn with_atmospore_key(self, api_key: &str) -> Self {
+        self.set_atmospore_api_key(api_key);
         self
     }
 
@@ -278,6 +307,32 @@ impl EnvironmentalDataClient {
 
     pub fn openaq(&self) -> Arc<OpenAqClient> {
         self.openaq.read().unwrap().clone()
+    }
+
+    /// Replace the Google Pollen client so a changed key takes effect immediately.
+    pub fn set_google_pollen_api_key(&self, api_key: &str) {
+        *self.google_pollen.write().unwrap() = Arc::new(GooglePollenClient::new(
+            self.http.clone(),
+            api_key,
+            &self.user_agent,
+        ));
+    }
+
+    pub fn google_pollen(&self) -> Arc<GooglePollenClient> {
+        self.google_pollen.read().unwrap().clone()
+    }
+
+    /// Replace the Atmospore client so a changed key takes effect immediately.
+    pub fn set_atmospore_api_key(&self, api_key: &str) {
+        *self.atmospore.write().unwrap() = Arc::new(AtmosporeClient::new(
+            self.http.clone(),
+            api_key,
+            &self.user_agent,
+        ));
+    }
+
+    pub fn atmospore(&self) -> Arc<AtmosporeClient> {
+        self.atmospore.read().unwrap().clone()
     }
 
     /// Replace the AirNow client so a changed key takes effect immediately.
@@ -459,7 +514,7 @@ impl EnvironmentalDataClient {
             );
         }
         if options.include_pollen {
-            self.populate_pollen(location, &mut environmental, now);
+            self.populate_pollen(location, &mut environmental, now, options.pollen_source);
         }
         if options.include_hourly_air_quality {
             if let Some(hourly) =
@@ -776,6 +831,95 @@ impl EnvironmentalDataClient {
         location: &Location,
         environmental: &mut EnvironmentalConditions,
         now: Timestamp,
+        source: PollenSource,
+    ) {
+        match source {
+            PollenSource::Google => {
+                self.populate_google_pollen(location, environmental);
+            }
+            PollenSource::Atmospore => {
+                self.populate_atmospore(location, environmental, now);
+            }
+            PollenSource::OpenMeteo => {
+                self.populate_openmeteo_pollen(location, environmental, now);
+            }
+            PollenSource::Auto => {
+                if self.populate_google_pollen(location, environmental) {
+                    return;
+                }
+                if self.populate_atmospore(location, environmental, now) {
+                    return;
+                }
+                self.populate_openmeteo_pollen(location, environmental, now);
+            }
+        }
+    }
+
+    fn populate_google_pollen(
+        &self,
+        location: &Location,
+        environmental: &mut EnvironmentalConditions,
+    ) -> bool {
+        let client = self.google_pollen();
+        if client.api_key().is_empty() {
+            return false;
+        }
+        let reading = match client.fetch(location) {
+            Ok(Some(reading)) => reading,
+            Ok(None) => return false,
+            Err(e) => {
+                tracing::debug!("Google Pollen unavailable ({})", airnow::error_kind(&e));
+                return false;
+            }
+        };
+        environmental.pollen_index = Some(reading.index);
+        environmental.pollen_category = Some(reading.category);
+        environmental.pollen_tree_index = reading.tree_index;
+        environmental.pollen_grass_index = reading.grass_index;
+        environmental.pollen_weed_index = reading.weed_index;
+        environmental.pollen_primary_allergen = reading.primary_allergen;
+        append_source(environmental, GOOGLE_POLLEN_SOURCE);
+        true
+    }
+
+    fn populate_atmospore(
+        &self,
+        location: &Location,
+        environmental: &mut EnvironmentalConditions,
+        now: Timestamp,
+    ) -> bool {
+        let client = self.atmospore();
+        if client.api_key().is_empty() {
+            return false;
+        }
+        let reading = match client.fetch(location, now) {
+            Ok(Some(reading)) => reading,
+            Ok(None) => return false,
+            Err(e) => {
+                tracing::debug!("Atmospore unavailable ({})", airnow::error_kind(&e));
+                return false;
+            }
+        };
+        environmental.pollen_index = Some(reading.index);
+        environmental.pollen_category = Some(reading.category);
+        environmental.pollen_tree_index = reading.tree_index;
+        environmental.pollen_grass_index = reading.grass_index;
+        environmental.pollen_weed_index = reading.weed_index;
+        environmental.pollen_primary_allergen = reading.primary_allergen;
+        if let Some(ts) = reading.generated_at {
+            if environmental.updated_at.is_none_or(|u| ts > u) {
+                environmental.updated_at = Some(ts);
+            }
+        }
+        append_source(environmental, ATMOSPORE_SOURCE);
+        true
+    }
+
+    fn populate_openmeteo_pollen(
+        &self,
+        location: &Location,
+        environmental: &mut EnvironmentalConditions,
+        now: Timestamp,
     ) {
         let mut params = Self::base_params(location);
         params.push(("hourly", "tree_pollen,grass_pollen,weed_pollen".into()));
@@ -822,7 +966,7 @@ impl EnvironmentalDataClient {
             environmental.pollen_index = Some(primary_value);
             environmental.pollen_category = Some(pollen_category(primary_value).into());
             environmental.pollen_primary_allergen = primary.map(str::to_string);
-            environmental.sources.push("Open-Meteo Pollen".into());
+            append_source(environmental, OPENMETEO_POLLEN_SOURCE);
         }
     }
 }
@@ -1432,6 +1576,99 @@ mod tests {
         let log = http.request_log();
         assert_eq!(log.len(), 2);
         assert!(!log.iter().any(|u| u.contains("api.openaq.org")), "{log:?}");
+    }
+
+    #[test]
+    fn pollen_source_auto_prefers_google_then_atmospore_then_openmeteo() {
+        let google_payload = json!({
+            "regionCode": "US",
+            "dailyInfo": [{
+                "pollenTypeInfo": [
+                    {"code": "TREE", "displayName": "Tree", "inSeason": true,
+                     "indexInfo": {"value": 4, "category": "High"}}
+                ],
+                "plantInfo": [
+                    {"code": "OAK", "displayName": "Oak", "inSeason": true,
+                     "indexInfo": {"value": 4, "category": "High"}}
+                ]
+            }]
+        });
+        let atmospore_payload = json!({
+            "meta": {"generated_at": "2025-06-01T07:00:00Z"},
+            "data": [{
+                "date": "2025-06-01",
+                "overall_risk": "moderate",
+                "species": {
+                    "grass_tot": {"value": 45.0, "category": "grass"}
+                }
+            }]
+        });
+        let openmeteo_payload = json!({
+            "utc_offset_seconds": 0,
+            "hourly": {
+                "time": times(12, 4),
+                "tree_pollen": [0, 0, 10.0, 0],
+                "grass_pollen": [0, 0, 5.0, 0],
+                "weed_pollen": [0, 0, 0.0, 0]
+            }
+        });
+        let pollen_only = |source: PollenSource| FetchOptions {
+            include_air_quality: false,
+            include_pollen: true,
+            include_hourly_air_quality: false,
+            include_hourly_uv: false,
+            pollen_source: source,
+            ..FetchOptions::default()
+        };
+        let nyc = Location::new("NYC", 40.7128, -74.006).with_country("US");
+
+        // Auto with both keys uses Google Pollen.
+        let http = Arc::new(
+            FixtureClient::new()
+                .with(google_pollen::ENDPOINT, google_payload.clone())
+                .with(atmospore::ENDPOINT, atmospore_payload.clone())
+                .with(POLLEN_ENDPOINT, openmeteo_payload.clone()),
+        );
+        let env = EnvironmentalDataClient::new(http.clone(), "AccessiWeather/2.0", "")
+            .with_google_pollen_key("gkey")
+            .with_atmospore_key("akey")
+            .fetch(&nyc, pollen_only(PollenSource::Auto), now())
+            .unwrap();
+        assert_eq!(env.pollen_category.as_deref(), Some("High"));
+        assert_eq!(env.pollen_primary_allergen.as_deref(), Some("Oak"));
+        assert_eq!(env.sources, vec!["Google Pollen"]);
+        assert_eq!(http.request_log().len(), 1);
+
+        // Auto falls back to Atmospore when Google fails.
+        let http = Arc::new(
+            FixtureClient::new()
+                .with_status(google_pollen::ENDPOINT, 503)
+                .with(atmospore::ENDPOINT, atmospore_payload.clone())
+                .with(POLLEN_ENDPOINT, openmeteo_payload.clone()),
+        );
+        let env = EnvironmentalDataClient::new(http.clone(), "AccessiWeather/2.0", "")
+            .with_google_pollen_key("gkey")
+            .with_atmospore_key("akey")
+            .fetch(&nyc, pollen_only(PollenSource::Auto), now())
+            .unwrap();
+        assert_eq!(env.pollen_category.as_deref(), Some("Moderate"));
+        assert_eq!(env.pollen_grass_index, Some(45.0));
+        assert_eq!(env.sources, vec!["Atmospore"]);
+
+        // Explicit OpenMeteo ignores configured keys.
+        let http = Arc::new(
+            FixtureClient::new()
+                .with(google_pollen::ENDPOINT, google_payload)
+                .with(atmospore::ENDPOINT, atmospore_payload)
+                .with(POLLEN_ENDPOINT, openmeteo_payload),
+        );
+        let env = EnvironmentalDataClient::new(http.clone(), "AccessiWeather/2.0", "")
+            .with_google_pollen_key("gkey")
+            .with_atmospore_key("akey")
+            .fetch(&nyc, pollen_only(PollenSource::OpenMeteo), now())
+            .unwrap();
+        assert_eq!(env.sources, vec!["Open-Meteo Pollen"]);
+        assert_eq!(http.request_log().len(), 1);
     }
 
     #[test]

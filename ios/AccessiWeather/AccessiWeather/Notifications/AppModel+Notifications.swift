@@ -38,6 +38,7 @@ extension AppModel {
     }
 
     func didEnterBackground() {
+        sounds.play(.exit)
         autoRefreshTask?.cancel()
         autoRefreshTask = nil
         if settings.anyNotificationsEnabled {
@@ -65,6 +66,34 @@ extension AppModel {
             await refresh(announce: false)
         }
         alertToOpen = request
+    }
+
+    /// Synchronously selects the notified product's location and sets `forecasterRoute` so
+    /// `ForecasterNotesView` opens immediately without flashing or focusing the main Weather screen.
+    /// Any missing NWS office ID or weather refresh happens inside/behind the destination view.
+    @discardableResult
+    func openForecasterProductImmediately(_ request: ForecasterProductOpenRequest) -> Bool {
+        let targetLocation: SavedLocation?
+        if let locationID = request.locationID {
+            guard let location = locationStore.location(withID: locationID) else { return false }
+            targetLocation = location
+            if selectedLocation?.id != location.id {
+                settings.selectedLocationID = location.id
+                report = nil
+                Task { await refresh(announce: false) }
+            }
+        } else {
+            targetLocation = selectedLocation
+        }
+        let cachedOfficeID = request.officeID
+            ?? (report?.location.id == targetLocation?.id ? report?.forecastOfficeID : nil)
+        guard cachedOfficeID != nil || targetLocation != nil else { return false }
+        forecasterRoute = ForecasterNotesRoute(
+            officeID: cachedOfficeID,
+            location: targetLocation,
+            product: request.product
+        )
+        return true
     }
 
     // MARK: - Checks
@@ -120,11 +149,11 @@ extension AppModel {
         push.onTokenChange = { [weak self] in Task { await self?.syncPush() } }
         push.requestToken()
         let authorized = await notificationsAuthorized()
-        let locations = settings.alertsForAllLocations ? locationStore.locations : (selectedLocation.map { [$0] } ?? [])
+        let locations = settings.pushLocations(all: locationStore.locations, selected: selectedLocation)
         await push.sync(
-            enabled: authorized && settings.alertNotificationsEnabled,
-            severities: ["extreme", "severe", "moderate", "minor"].filter { settings.wantsNotification(forSeverity: $0) },
-            notifyUnknown: settings.wantsNotification(forSeverity: "unknown"),
+            enabled: authorized && settings.anyNotificationsEnabled,
+            severities: settings.pushSeverities,
+            notifyUnknown: settings.pushNotifyUnknown,
             events: settings.eventNotificationSettings,
             pirateWeatherKey: KeychainStore.read(.pirateWeather),
             locations: locations
@@ -136,8 +165,9 @@ extension AppModel {
         guard !PushRegistration.shared.isActive else { return }
         let wanted = settings.eventNotificationSettings
         let wantsProducts = wanted.discussionUpdates || wanted.hazardousWeatherOutlook || wanted.specialWeatherStatements
+        let wantsPointProducts = wanted.spcMcd || wanted.wpcMpd || wanted.spcOutlookUpgrade || wanted.wpcEroUpgrade
         let wantsMinutely = wanted.precipitationStart || wanted.precipitationStop
-        guard wantsProducts || wantsMinutely, await notificationsAuthorized() else { return }
+        guard wantsProducts || wantsPointProducts || wantsMinutely, await notificationsAuthorized() else { return }
         let service = weatherService
         var state = notificationState.events[location.id] ?? NotificationEventState()
         var events: [NotificationEvent] = []
@@ -180,6 +210,30 @@ extension AppModel {
             }
         }
 
+        if wantsPointProducts, location.isInUnitedStates {
+            let iem = IEMClient()
+            if wanted.spcMcd,
+               let summary = try? await iem.spcMCDs(latitude: location.latitude, longitude: location.longitude),
+               let event = state.checkSPCMCD(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+            if wanted.wpcMpd,
+               let summary = try? await iem.wpcMPDs(latitude: location.latitude, longitude: location.longitude),
+               let event = state.checkWPCMPD(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+            if wanted.spcOutlookUpgrade,
+               let summary = try? await iem.spcOutlook(latitude: location.latitude, longitude: location.longitude, day: 1),
+               let event = state.checkSPCOutlookUpgrade(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+            if wanted.wpcEroUpgrade,
+               let summary = try? await iem.wpcOutlook(latitude: location.latitude, longitude: location.longitude, day: 1),
+               let event = state.checkWPCEROUpgrade(summary: summary, locationName: location.name, enabled: true) {
+                events.append(event)
+            }
+        }
+
         let pirateKey = KeychainStore.read(.pirateWeather)
         if wantsMinutely, !pirateKey.isEmpty {
             var points = report?.minutely
@@ -218,8 +272,14 @@ extension AppModel {
             NotificationRouter.alertIDKey: alert.id,
             NotificationRouter.locationIDKey: notice.locationID.uuidString,
         ]
-        if let name = sounds.notificationSoundName(forSeverity: alert.severity) {
-            content.sound = UNNotificationSound(named: UNNotificationSoundName(name))
+        let soundName: String? = switch notice.reason {
+        case .updated:
+            sounds.notificationSoundName(for: .alertUpdated)
+        case .new, .escalated:
+            sounds.notificationSoundName(forAlertEvent: alert.event, severity: alert.severity)
+        }
+        if let soundName {
+            content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
         } else {
             content.sound = .default
         }
@@ -233,7 +293,16 @@ extension AppModel {
         content.subtitle = location.name
         content.body = event.body
         content.threadIdentifier = location.id.uuidString
-        content.sound = .default
+        content.userInfo = [
+            NotificationRouter.locationIDKey: location.id.uuidString,
+            NotificationRouter.eventKindKey: event.kind,
+        ]
+        let soundEvent = SoundEvent.forNotificationEventKind(event.kind)
+        if let soundName = sounds.notificationSoundName(for: soundEvent) {
+            content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
+        } else {
+            content.sound = .default
+        }
         let request = UNNotificationRequest(identifier: "\(event.kind)-\(location.id.uuidString)", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }

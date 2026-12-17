@@ -8,11 +8,18 @@ struct SoundEventsView: View {
     var body: some View {
         Form {
             Section {
-                ForEach(SoundEvent.appEvents) { event in
+                ForEach(SoundEvent.coreEvents) { event in
                     eventRow(event)
                 }
             } header: {
-                SectionHeader("App Events")
+                SectionHeader("Core Notifications")
+            }
+            Section {
+                ForEach(SoundEvent.lifecycleEvents) { event in
+                    eventRow(event)
+                }
+            } header: {
+                SectionHeader("App Lifecycle")
             }
             Section {
                 ForEach(SoundEvent.alertEvents) { event in
@@ -32,7 +39,10 @@ struct SoundEventsView: View {
         HStack {
             Toggle(event.title, isOn: Binding(
                 get: { !settings.isMuted(event) },
-                set: { settings.setMuted(!$0, for: event) }
+                set: { enabled in
+                    settings.setMuted(!enabled, for: event)
+                    model.sounds.installNotificationSounds()
+                }
             ))
             .accessibilityHint("Off mutes this sound")
             Button {

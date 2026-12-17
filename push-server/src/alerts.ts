@@ -114,6 +114,19 @@ export function wants(severities: string, notifyUnknown: boolean, severity: stri
 /** Extreme and Severe alerts break through Focus unless the user turns Time Sensitive off for the app. */
 export const isTimeSensitive = (severity: string): boolean => ["extreme", "severe"].includes(severity.toLowerCase());
 
+/** Canonical sound filename installed in Library/Sounds by the iOS app for the selected sound pack.
+ *  iOS automatically falls back to the system default sound if the file is not present. */
+export function alertSoundName(kind: Decision, severity: string): string {
+  if (kind === "updated") return "aw-alert-updated.caf";
+  switch (severity.toLowerCase()) {
+    case "extreme": return "aw-extreme.caf";
+    case "severe": return "aw-severe.caf";
+    case "moderate": return "aw-moderate.caf";
+    case "minor": return "aw-minor.caf";
+    default: return "aw-unknown.caf";
+  }
+}
+
 export function buildPayload(
   kind: Decision,
   alert: NwsAlert,
@@ -126,7 +139,7 @@ export function buildPayload(
   return {
     aps: {
       alert: { title, subtitle: location.name, body: alert.headline ?? alert.areaDesc ?? location.name },
-      sound: "default",
+      sound: alertSoundName(kind, alert.severity),
       "thread-id": location.id,
       ...(isTimeSensitive(alert.severity) ? { "interruption-level": "time-sensitive" } : {}),
     },

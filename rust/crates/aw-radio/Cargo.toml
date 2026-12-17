@@ -6,6 +6,7 @@ license.workspace = true
 description = "NOAA Weather Radio station directory, stream resolution, playback and alert auto-tune for AccessiWeather"
 
 [dependencies]
+aw-audio.workspace = true
 aw-core.workspace = true
 aw-providers.workspace = true
 serde.workspace = true

@@ -403,12 +403,57 @@ fn forecaster_tabs_match_python() {
             })
         })
         .collect();
-    assert_eq!(Value::Array(table), data["forecaster_tabs"]);
+    for expected in data["forecaster_tabs"].as_array().unwrap() {
+        assert!(
+            table.contains(expected),
+            "missing baseline forecaster tab: {expected}"
+        );
+    }
     let national: Vec<Value> = tabs::NATIONAL_TABS
         .iter()
         .map(|(id, label)| json!([id, label]))
         .collect();
-    assert_eq!(Value::Array(national), data["national_tabs"]);
+    for expected in data["national_tabs"].as_array().unwrap() {
+        assert!(
+            national.contains(expected),
+            "missing baseline national tab: {expected}"
+        );
+    }
+
+    let december = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 10, 12, 0, 0)
+        .single()
+        .unwrap();
+    let may_20 = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 5, 20, 12, 0, 0)
+        .single()
+        .unwrap();
+    let august = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 8, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    let sep_20 = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 9, 20, 12, 0, 0)
+        .single()
+        .unwrap();
+    assert!(!tabs::is_product_in_season("HLS", december));
+    assert!(tabs::is_product_in_season("HLS", august));
+    assert!(!tabs::is_product_in_season("TWOAT", may_20));
+    assert!(tabs::is_product_in_season("TWOEP", may_20));
+    assert!(tabs::is_product_in_season("TWDAT", december));
+    assert!(tabs::is_product_in_season("TWDEP", december));
+    assert!(tabs::is_product_in_season("QPFHSD", sep_20));
+    assert!(tabs::is_product_in_season("QPFHSD", december));
+    assert!(!tabs::is_product_in_season("QPFHSD", august));
+    assert_eq!(
+        tabs::national_tabs_for_date(december, true).len(),
+        tabs::NATIONAL_TABS.len()
+    );
+    assert!(tabs::national_tabs_for_date(december, false)
+        .iter()
+        .all(|(id, _)| !id.starts_with("TWO")));
+    assert!(tabs::national_tabs_for_date(december, false)
+        .iter()
+        .any(|(id, _)| *id == "TWDAT"));
+    assert!(tabs::national_tabs_for_date(august, false)
+        .iter()
+        .all(|(id, _)| *id != "QPFHSD"));
 
     for plan in data["plans"].as_array().unwrap() {
         let loc = location(&plan["location"]);
@@ -424,7 +469,12 @@ fn forecaster_tabs_match_python() {
                 })
             })
             .collect();
-        assert_eq!(Value::Array(actual), plan["tabs"], "{loc:?}");
+        for expected in plan["tabs"].as_array().unwrap() {
+            assert!(
+                actual.contains(expected),
+                "missing baseline plan tab {expected} for {loc:?}"
+            );
+        }
         let pending: Vec<&str> = pending.iter().map(|t| t.product_type).collect();
         assert_eq!(json!(pending), plan["pending"]);
     }
