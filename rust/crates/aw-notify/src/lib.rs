@@ -15,6 +15,9 @@
 //! * [`air_quality::AirQualityAlertTracker`] — air quality alerts when a
 //!   location's index reaches the user's level, through the alert manager's
 //!   rate limits.
+//! * [`pressure::PressureAlertTracker`] — rapid barometric pressure change
+//!   alerts when pressure is forecast or observed to fall or rise quickly,
+//!   through the alert manager's rate limits.
 //! * [`runtime_state::RuntimeState`] — the `state/runtime_state.json` file
 //!   shared with the Python app. Give both managers the same handle.
 //! * [`debug`] — test-alert presets and notification diagnostics.
@@ -25,6 +28,7 @@ pub mod alert_manager;
 pub mod alert_notifications;
 pub mod debug;
 pub mod events;
+pub mod pressure;
 pub mod py;
 pub mod runtime_state;
 pub mod sound;
@@ -40,6 +44,10 @@ pub use events::window::{
     process_notification_events, CachedProducts, EventCenterEntry, EventDispatch,
 };
 pub use events::{NotificationEvent, NotificationEventManager};
+pub use pressure::{
+    PressureAlertEvent, PressureAlertNotification, PressureAlertTracker, PressureChangeSource,
+    PressureDirection,
+};
 pub use runtime_state::RuntimeState;
 pub use toast::{ensure_windows_toast_identity, Notifier};
 

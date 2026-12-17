@@ -106,6 +106,19 @@ pub(crate) const SENSITIVITY_CHOICES: [&str; 3] = [
 const SENSITIVITY_VALUES: [&str; 3] = ["light", "moderate", "heavy"];
 pub(crate) const LIKELIHOOD_THRESHOLD_CHOICES: [&str; 4] = ["50%", "60%", "70%", "80%"];
 const LIKELIHOOD_THRESHOLD_VALUES: [f64; 4] = [0.5, 0.6, 0.7, 0.8];
+pub(crate) const PRESSURE_DIRECTION_CHOICES: [&str; 3] =
+    ["Falling or rising", "Falling only", "Rising only"];
+const PRESSURE_DIRECTION_VALUES: [&str; 3] = ["both", "falling", "rising"];
+pub(crate) const PRESSURE_THRESHOLD_CHOICES: [&str; 7] = [
+    "2 hPa (0.06 inHg) - Very sensitive",
+    "3 hPa (0.09 inHg) - Sensitive",
+    "4 hPa (0.12 inHg) - Moderate",
+    "5 hPa (0.15 inHg)",
+    "6 hPa (0.18 inHg) - Strong",
+    "8 hPa (0.24 inHg) - Very strong",
+    "10 hPa (0.30 inHg) - Extreme",
+];
+const PRESSURE_THRESHOLD_VALUES: [f64; 7] = [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 
 // --- Data Sources tab (`settings_tabs/data_sources.py`) ---
 
@@ -395,6 +408,10 @@ pub(crate) struct SettingsForm {
     pub aq_alerts_enabled: bool,
     pub aq_threshold_us: usize,
     pub aq_threshold_european: usize,
+    pub pressure_alerts_enabled: bool,
+    pub pressure_alert_direction: usize,
+    pub pressure_alert_threshold: usize,
+    pub pressure_alert_hours: i32,
     pub notify_discussion_update: bool,
     pub notify_daily_climate_report_update: bool,
     pub notify_hwo_update: bool,
@@ -555,6 +572,22 @@ impl SettingsForm {
             &s.air_quality_alert_threshold_european,
             2,
         );
+        self.pressure_alerts_enabled = s.pressure_change_alerts_enabled;
+        self.pressure_alert_direction = index_of(
+            &PRESSURE_DIRECTION_VALUES,
+            &s.pressure_change_alert_direction,
+            0,
+        );
+        self.pressure_alert_threshold = PRESSURE_THRESHOLD_VALUES
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - s.pressure_change_alert_threshold_mb)
+                    .abs()
+                    .total_cmp(&(*b - s.pressure_change_alert_threshold_mb).abs())
+            })
+            .map_or(2, |(i, _)| i);
+        self.pressure_alert_hours = spin(s.pressure_change_alert_hours, 1, 24);
         self.immediate_alert_details_popups = s.immediate_alert_details_popups;
         self.auto_tune_weather_radio_alerts = s.auto_tune_weather_radio_alerts;
         self.auto_tune_weather_radio_duration_minutes =
@@ -887,6 +920,12 @@ impl SettingsForm {
                 "air_quality_alert_threshold_us": US_ALERT_THRESHOLDS[self.aq_threshold_us],
                 "air_quality_alert_threshold_european":
                     EUROPEAN_ALERT_THRESHOLDS[self.aq_threshold_european],
+                "pressure_change_alerts_enabled": self.pressure_alerts_enabled,
+                "pressure_change_alert_direction":
+                    PRESSURE_DIRECTION_VALUES[self.pressure_alert_direction],
+                "pressure_change_alert_threshold_mb":
+                    PRESSURE_THRESHOLD_VALUES[self.pressure_alert_threshold],
+                "pressure_change_alert_hours": self.pressure_alert_hours,
                 "immediate_alert_details_popups": self.immediate_alert_details_popups,
                 "auto_tune_weather_radio_alerts": self.auto_tune_weather_radio_alerts,
                 "auto_tune_weather_radio_duration_minutes": self.auto_tune_weather_radio_duration_minutes,
