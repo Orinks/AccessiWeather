@@ -20,7 +20,7 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [target.'cfg(not(windows))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "async-secret-service", "async-io", "crypto-rust"] }
