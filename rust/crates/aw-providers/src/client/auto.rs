@@ -104,10 +104,13 @@ impl WeatherClient {
             let loc = location.clone();
             let days =
                 selection::forecast_days_for_source(settings.forecast_duration_days, OPENMETEO);
-            let hours = selection::hourly_hours_for_pressure_outlook(
+            let mut hours = selection::hourly_hours_for_pressure_outlook(
                 settings.hourly_forecast_hours,
                 settings.trend_hours,
             );
+            if settings.pressure_change_alerts_enabled {
+                hours = hours.max(settings.pressure_change_alert_hours.clamp(1, 24));
+            }
             fetches.push((
                 OPENMETEO.into(),
                 Box::new(move || {

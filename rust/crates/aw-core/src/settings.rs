@@ -29,6 +29,9 @@ default_fn!(
     s("unhealthy_for_sensitive_groups")
 );
 default_fn!(d_aq_threshold_european, String, s("poor"));
+default_fn!(d_pressure_direction, String, s("both"));
+default_fn!(d_pressure_threshold_mb, f64, 4.0);
+default_fn!(d_pressure_hours, i64, 3);
 default_fn!(d_10, i64, 10);
 default_fn!(d_true, bool, true);
 default_fn!(
@@ -266,6 +269,18 @@ pub struct AppSettings {
     /// [`crate::air_quality::EUROPEAN_ALERT_THRESHOLDS`].
     #[serde(default = "d_aq_threshold_european")]
     pub air_quality_alert_threshold_european: String,
+    /// Notify when air pressure is forecast (or observed) to change rapidly.
+    #[serde(default)]
+    pub pressure_change_alerts_enabled: bool,
+    /// Direction to alert on: "both", "falling", or "rising".
+    #[serde(default = "d_pressure_direction")]
+    pub pressure_change_alert_direction: String,
+    /// Minimum pressure change in hPa/mb to trigger an alert (1.0..=20.0).
+    #[serde(default = "d_pressure_threshold_mb")]
+    pub pressure_change_alert_threshold_mb: f64,
+    /// Time window in hours for detecting a rapid pressure change (1..=24).
+    #[serde(default = "d_pressure_hours")]
+    pub pressure_change_alert_hours: i64,
     #[serde(default = "d_true")]
     pub pollen_enabled: bool,
     /// Pollen data source: "auto" (Google Pollen -> Atmospore -> Open-Meteo),
@@ -572,6 +587,17 @@ impl AppSettings {
             &crate::air_quality::EUROPEAN_ALERT_THRESHOLDS,
             "poor",
         );
+        keep_valid(
+            &mut s.pressure_change_alert_direction,
+            &["both", "falling", "rising"],
+            "both",
+        );
+        if !(1.0..=20.0).contains(&s.pressure_change_alert_threshold_mb) {
+            s.pressure_change_alert_threshold_mb = 4.0;
+        }
+        if !(1..=24).contains(&s.pressure_change_alert_hours) {
+            s.pressure_change_alert_hours = 3;
+        }
         let defaults = AppSettings::default();
         for (list, default) in [
             (&mut s.source_priority_us, &defaults.source_priority_us),
@@ -922,6 +948,52 @@ mod tests {
             "unhealthy_for_sensitive_groups"
         );
         assert_eq!(s.air_quality_alert_threshold_european, "very_poor");
+    }
+
+    #[test]
+    fn pressure_change_alert_settings_default_and_validate() {
+        let s = AppSettings::default();
+        assert!(!s.pressure_change_alerts_enabled);
+        assert_eq!(s.pressure_change_alert_direction, "both");
+        assert_eq!(s.pressure_change_alert_threshold_mb, 4.0);
+        assert_eq!(s.pressure_change_alert_hours, 3);
+
+        let data = Map::from_iter([
+            (
+                "pressure_change_alerts_enabled".to_string(),
+                Value::from(true),
+            ),
+            (
+                "pressure_change_alert_direction".to_string(),
+                Value::from("sideways"),
+            ),
+            (
+                "pressure_change_alert_threshold_mb".to_string(),
+                Value::from(99.0),
+            ),
+            ("pressure_change_alert_hours".to_string(), Value::from(0)),
+        ]);
+        let s = AppSettings::from_python_dict(data);
+        assert!(s.pressure_change_alerts_enabled);
+        assert_eq!(s.pressure_change_alert_direction, "both");
+        assert_eq!(s.pressure_change_alert_threshold_mb, 4.0);
+        assert_eq!(s.pressure_change_alert_hours, 3);
+
+        let valid = Map::from_iter([
+            (
+                "pressure_change_alert_direction".to_string(),
+                Value::from("falling"),
+            ),
+            (
+                "pressure_change_alert_threshold_mb".to_string(),
+                Value::from(6.0),
+            ),
+            ("pressure_change_alert_hours".to_string(), Value::from(6)),
+        ]);
+        let s = AppSettings::from_python_dict(valid);
+        assert_eq!(s.pressure_change_alert_direction, "falling");
+        assert_eq!(s.pressure_change_alert_threshold_mb, 6.0);
+        assert_eq!(s.pressure_change_alert_hours, 6);
     }
 
     #[test]

@@ -232,6 +232,10 @@ pub(crate) struct Controls {
     pub aq_alerts_enabled: CheckBox,
     pub aq_threshold_us: Choice,
     pub aq_threshold_european: Choice,
+    pub pressure_alerts_enabled: CheckBox,
+    pub pressure_alert_direction: Choice,
+    pub pressure_alert_threshold: Choice,
+    pub pressure_alert_hours: SpinCtrl,
     pub notify_discussion_update: CheckBox,
     pub notify_daily_climate_report_update: CheckBox,
     pub notify_hwo_update: CheckBox,
@@ -633,6 +637,39 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         &alerts,
         &aq_section,
         "Checks the selected location after each refresh, and all saved locations when alert notifications for all locations are on. You get one notification each time the level is reached.",
+        10,
+    );
+    let pressure_section = create_section(&alerts, &sizer, "Air pressure change notifications");
+    let pressure_alerts_enabled = check(&alerts, "Notify when air pressure changes rapidly");
+    pressure_section.add(&pressure_alerts_enabled, 0, LRBE, 10);
+    let (_, pressure_alert_direction) = labeled(
+        &alerts,
+        &pressure_section,
+        "Alert direction:",
+        false,
+        8,
+        |p| choice(p, &PRESSURE_DIRECTION_CHOICES),
+    );
+    let (_, pressure_alert_threshold) = labeled(
+        &alerts,
+        &pressure_section,
+        "Pressure change threshold:",
+        false,
+        8,
+        |p| choice(p, &PRESSURE_THRESHOLD_CHOICES),
+    );
+    let (_, pressure_alert_hours) = labeled(
+        &alerts,
+        &pressure_section,
+        "Time window (hours):",
+        false,
+        8,
+        |p| spin(p, 1, 24, 3),
+    );
+    add_help_text(
+        &alerts,
+        &pressure_section,
+        "Checks your location's pressure forecast after each refresh and notifies once when a rapid change is expected, or observed when hourly pressure is unavailable.",
         10,
     );
     let rate_section = create_section(&alerts, &sizer, "Rate limiting");
@@ -1080,6 +1117,10 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         aq_alerts_enabled,
         aq_threshold_us,
         aq_threshold_european,
+        pressure_alerts_enabled,
+        pressure_alert_direction,
+        pressure_alert_threshold,
+        pressure_alert_hours,
         notify_discussion_update,
         notify_daily_climate_report_update,
         notify_hwo_update,
@@ -1273,6 +1314,10 @@ impl Controls {
             (&self.aq_alerts_enabled, "Notify when air quality reaches my alert level"),
             (&self.aq_threshold_us, "US AQI alert level"),
             (&self.aq_threshold_european, "European AQI alert level"),
+            (&self.pressure_alerts_enabled, "Notify when air pressure changes rapidly"),
+            (&self.pressure_alert_direction, "Air pressure alert direction"),
+            (&self.pressure_alert_threshold, "Air pressure change threshold"),
+            (&self.pressure_alert_hours, "Air pressure change time window in hours"),
             (&self.immediate_alert_details_popups, "Open alert details immediately while AccessiWeather is running"),
             (&self.auto_tune_weather_radio_alerts, "Automatically tune NOAA Weather Radio for qualifying Specific Area Message Encoding (SAME) alerts"),
             (&self.auto_tune_weather_radio_duration_minutes, "Play weather radio for this many minutes"),
@@ -1403,6 +1448,14 @@ impl Controls {
         self.aq_threshold_european
             .set_selection(f.aq_threshold_european as u32);
         self.update_air_quality_alert_controls_state(f.aq_alerts_enabled);
+        self.pressure_alerts_enabled
+            .set_value(f.pressure_alerts_enabled);
+        self.pressure_alert_direction
+            .set_selection(f.pressure_alert_direction as u32);
+        self.pressure_alert_threshold
+            .set_selection(f.pressure_alert_threshold as u32);
+        self.pressure_alert_hours.set_value(f.pressure_alert_hours);
+        self.update_pressure_alert_controls_state(f.pressure_alerts_enabled);
         self.immediate_alert_details_popups
             .set_value(f.immediate_alert_details_popups);
         self.auto_tune_weather_radio_alerts
@@ -1527,6 +1580,10 @@ impl Controls {
         f.aq_alerts_enabled = self.aq_alerts_enabled.is_checked();
         f.aq_threshold_us = selection(&self.aq_threshold_us);
         f.aq_threshold_european = selection(&self.aq_threshold_european);
+        f.pressure_alerts_enabled = self.pressure_alerts_enabled.is_checked();
+        f.pressure_alert_direction = selection(&self.pressure_alert_direction);
+        f.pressure_alert_threshold = selection(&self.pressure_alert_threshold);
+        f.pressure_alert_hours = self.pressure_alert_hours.value();
         f.notify_discussion_update = self.notify_discussion_update.is_checked();
         f.notify_daily_climate_report_update = self.notify_daily_climate_report_update.is_checked();
         f.notify_hwo_update = self.notify_hwo_update.is_checked();
@@ -1584,6 +1641,13 @@ impl Controls {
     pub fn update_air_quality_alert_controls_state(&self, enabled: bool) {
         self.aq_threshold_us.enable(enabled);
         self.aq_threshold_european.enable(enabled);
+    }
+
+    /// Direction, threshold and window only apply while rapid pressure alerts are on.
+    pub fn update_pressure_alert_controls_state(&self, enabled: bool) {
+        self.pressure_alert_direction.enable(enabled);
+        self.pressure_alert_threshold.enable(enabled);
+        self.pressure_alert_hours.enable(enabled);
     }
 
     /// `_update_taskbar_text_controls_state`.
