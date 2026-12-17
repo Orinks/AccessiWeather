@@ -255,6 +255,28 @@ fn scan_forecast_against_base(
     (min_drop, max_rise, plausible_count)
 }
 
+/// Returns the hourly forecast's own baseline at the current hour (from the
+/// same provider and pressure reference level as the future hourly periods).
+fn current_hour_pressure_at_now(
+    periods: &[HourlyForecastPeriod],
+    now: DateTime<Utc>,
+) -> Option<f64> {
+    let max_past = Duration::minutes(90);
+    let max_future = Duration::minutes(30);
+    periods
+        .iter()
+        .filter_map(|p| {
+            let mb = to_mb(p.pressure_mb, p.pressure_in)?;
+            let signed = p.start_time.with_timezone(&Utc) - now;
+            if signed < -max_past || signed > max_future {
+                return None;
+            }
+            Some((signed.abs(), mb))
+        })
+        .min_by_key(|(delta, _)| *delta)
+        .map(|(_, mb)| mb)
+}
+
 fn nearest_hourly_pressure_at_now(
     periods: &[HourlyForecastPeriod],
     now: DateTime<Utc>,
@@ -302,7 +324,11 @@ fn evaluate_forecast(
         return None;
     }
 
-    let (mut min_drop, mut max_rise, mut plausible) = match current_mb {
+    // Prefer the hourly forecast's own current-hour reading so both ends of the
+    // comparison come from the same provider and pressure reference level (avoids
+    // false alerts when Automatic mode mixes station and sea-level pressures).
+    let primary_base = current_hour_pressure_at_now(&hourly.periods, now).or(current_mb);
+    let (mut min_drop, mut max_rise, mut plausible) = match primary_base {
         Some(base) => scan_forecast_against_base(base, &future_periods, window_hours, now),
         None => (None, None, 0),
     };
@@ -960,5 +986,23 @@ mod tests {
             .pressure_change_notification(&mut t2, &paris, "Paris", now())
             .is_none());
         assert_eq!(t2.active_direction("Paris", now()), None);
+    }
+
+    #[test]
+    fn flat_forecast_ignores_mixed_current_pressure_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = PressureAlertTracker::new(RuntimeState::open(dir.path()));
+        let s = settings(true);
+        let loc = location("Denver", Some("US"));
+
+        // Current station pressure is 6 hPa lower than the flat sea-level hourly
+        // series (below the plausibility cap); must not trigger a false alert.
+        let flat = weather_with_hourly(
+            loc,
+            Some(1009.0),
+            &[(0, 1015.0), (1, 1015.0), (2, 1015.0), (3, 1015.0)],
+            now(),
+        );
+        assert!(step(&mut t, &flat, &s, now()).is_none());
     }
 }
