@@ -55,6 +55,7 @@ final class PushRegistration {
         enabled: Bool,
         severities: [String],
         notifyUnknown: Bool,
+        criticalAlerts: Bool = false,
         events: EventNotificationSettings,
         pirateWeatherKey: String,
         locations: [SavedLocation]
@@ -65,6 +66,7 @@ final class PushRegistration {
             "enabled": enabled,
             "severities": severities,
             "notifyUnknown": notifyUnknown,
+            "criticalAlerts": criticalAlerts,
             "events": [
                 "discussion": events.discussionUpdates,
                 "hwo": events.hazardousWeatherOutlook,
@@ -94,6 +96,7 @@ final class PushRegistration {
         enabled: Bool,
         severities: [String],
         notifyUnknown: Bool,
+        criticalAlerts: Bool = false,
         events: EventNotificationSettings,
         pirateWeatherKey: String,
         locations: [SavedLocation]
@@ -101,7 +104,7 @@ final class PushRegistration {
         guard let serverURL, let token = deviceToken else { return }
         let body = Self.body(
             token: token, enabled: enabled, severities: severities, notifyUnknown: notifyUnknown,
-            events: events, pirateWeatherKey: pirateWeatherKey, locations: locations
+            criticalAlerts: criticalAlerts, events: events, pirateWeatherKey: pirateWeatherKey, locations: locations
         )
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: .sortedKeys) else { return }
         let signature = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

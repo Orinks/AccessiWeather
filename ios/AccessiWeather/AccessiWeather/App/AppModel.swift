@@ -267,23 +267,48 @@ final class AppModel: ObservableObject {
 
     // MARK: - Notifications
 
-    /// Asks for notification permission the first time the app opens, and turns on alert notifications if allowed.
+    nonisolated static func notificationAuthorizationOptions(includeCriticalAlerts: Bool) -> UNAuthorizationOptions {
+        includeCriticalAlerts ? [.alert, .sound, .badge, .criticalAlert] : [.alert, .sound, .badge]
+    }
+
+    /// Asks for notification permission (including Critical Alerts) the first time the app opens,
+    /// and turns on alert notifications and Critical Alerts if allowed.
     func requestNotificationsOnFirstLaunch() async {
         guard !ProcessInfo.processInfo.arguments.contains("-skipNotificationPrompt") else { return }
         let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         guard status == .notDetermined else { return }
-        if await requestNotificationPermission() {
+        if await requestNotificationPermission(includeCriticalAlerts: true) {
             settings.alertNotificationsEnabled = true
+            settings.criticalAlertsEnabled = await criticalAlertsAuthorized()
         }
     }
 
-    func requestNotificationPermission() async -> Bool {
+    func requestNotificationPermission(includeCriticalAlerts: Bool = false) async -> Bool {
         let center = UNUserNotificationCenter.current()
         do {
-            return try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            return try await center.requestAuthorization(
+                options: Self.notificationAuthorizationOptions(includeCriticalAlerts: includeCriticalAlerts)
+            )
         } catch {
             return false
         }
+    }
+
+    func requestCriticalAlertPermission() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        do {
+            _ = try await center.requestAuthorization(
+                options: Self.notificationAuthorizationOptions(includeCriticalAlerts: true)
+            )
+            return await criticalAlertsAuthorized()
+        } catch {
+            return false
+        }
+    }
+
+    func criticalAlertsAuthorized() async -> Bool {
+        let notificationSettings = await UNUserNotificationCenter.current().notificationSettings()
+        return notificationSettings.criticalAlertSetting == .enabled
     }
 }
 
