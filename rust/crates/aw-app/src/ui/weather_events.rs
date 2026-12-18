@@ -26,7 +26,7 @@ use aw_notify::events::window::{
 };
 use aw_notify::{
     sound, AirQualityAlertTracker, AlertDispatch, AlertManager, AlertNotificationSystem,
-    AlertSettings, NotificationEventManager, RuntimeState, Toast,
+    AlertSettings, NotificationEventManager, PressureAlertTracker, RuntimeState, Toast,
 };
 use aw_providers::products::{ForecastProductService, ProductResult};
 use chrono::{DateTime, FixedOffset, Local, Utc};
@@ -111,6 +111,8 @@ pub(crate) struct Notifications {
     events: NotificationEventManager,
     /// Which locations are at or above their air quality alert level.
     air_quality: AirQualityAlertTracker,
+    /// Which locations have an active rapid barometric pressure change alert.
+    pressure: PressureAlertTracker,
     notifier: NotifierSound,
     /// `_suppress_startup_text_product_notifications`: the first refresh
     /// only sets discussion/HWO/SPS/CLI baselines.
@@ -135,7 +137,8 @@ impl Notifications {
         Self {
             alerts: AlertNotificationSystem::new(manager, settings.clone(), soundpacks_dir),
             events: NotificationEventManager::new(Some(store.clone()), now),
-            air_quality: AirQualityAlertTracker::new(store),
+            air_quality: AirQualityAlertTracker::new(store.clone()),
+            pressure: PressureAlertTracker::new(store),
             notifier: NotifierSound::from_settings(settings),
             suppress_startup: true,
         }
@@ -245,6 +248,7 @@ impl Notifications {
             weather_data.environmental.as_ref(),
             now_utc,
         );
+        self.check_pressure_change(sinks, weather_data, location_name, now_utc);
         if play_refresh_sound {
             window_sound(sinks, settings, "data_updated");
         }
@@ -311,6 +315,26 @@ impl Notifications {
         }
     }
 
+    /// Rapid barometric pressure change alert for one location: an Event Center
+    /// line, then the toast. Nothing happens while pressure alerts are off.
+    fn check_pressure_change(
+        &mut self,
+        sinks: &mut dyn Sinks,
+        weather_data: &WeatherData,
+        location_name: &str,
+        now: DateTime<Utc>,
+    ) {
+        if let Some(n) = self.alerts.pressure_change_notification(
+            &mut self.pressure,
+            weather_data,
+            location_name,
+            now,
+        ) {
+            sinks.event_center(&n.event_center);
+            self.send(sinks, &n.toast);
+        }
+    }
+
     /// Alerts for saved locations other than the selected one: `event_poll`'s
     /// processing, with the location name leading each toast title, then
     /// the air quality check (its title already names the location). Radio
@@ -329,6 +353,7 @@ impl Notifications {
             }
             self.deliver_alerts(sinks, dispatch);
             self.check_air_quality(sinks, &data.location.name, data.environmental.as_ref(), now);
+            self.check_pressure_change(sinks, data, &data.location.name, now);
         }
     }
 
@@ -1154,5 +1179,84 @@ mod tests {
             format!("{}: EXTREME ALERT: Tornado Warning", weather.location.name)
         );
         assert!(rec.radio.is_empty());
+    }
+
+    #[test]
+    fn displayed_rapid_pressure_change_notifies_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = AppSettings {
+            pressure_change_alerts_enabled: true,
+            pressure_change_alert_direction: "falling".into(),
+            pressure_change_alert_threshold_mb: 4.0,
+            pressure_change_alert_hours: 3,
+            temperature_unit: "c".into(),
+            ..AppSettings::default()
+        };
+        let now: DateTime<FixedOffset> = "2026-10-20T14:00:00+02:00".parse().unwrap();
+        let mut n = Notifications::new(
+            RuntimeState::open(dir.path()),
+            &settings,
+            None,
+            now.with_timezone(&Utc),
+        );
+        let loc = Location {
+            name: "Paris".into(),
+            latitude: 48.8566,
+            longitude: 2.3522,
+            country_code: Some("FR".into()),
+            ..Location::default()
+        };
+        let mut p3 = aw_core::model::HourlyForecastPeriod::new(now + chrono::Duration::hours(3));
+        p3.pressure_mb = Some(1009.0);
+        let data = WeatherData {
+            location: loc.clone(),
+            current: Some(aw_core::model::CurrentConditions {
+                pressure_mb: Some(1015.0),
+                ..aw_core::model::CurrentConditions::default()
+            }),
+            hourly_forecast: Some(aw_core::model::HourlyForecast {
+                periods: vec![p3],
+                generated_at: None,
+                summary: None,
+            }),
+            ..WeatherData::default()
+        };
+        let mut rec = Recorded::default();
+        n.displayed(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&loc),
+            CachedProducts::default(),
+            false,
+            now,
+        );
+        assert_eq!(rec.toasts.len(), 1);
+        assert_eq!(rec.toasts[0]["title"], "Pressure falling fast: Paris");
+        assert_eq!(
+            rec.toasts[0]["message"],
+            "Air pressure in Paris is forecast to fall 6.0 hPa over the next 3 hours (1015.0 to 1009.0 hPa)."
+        );
+        assert_eq!(
+            rec.toasts[0]["sound_candidates"],
+            json!(["pressure_alert", "notify"])
+        );
+        assert_eq!(
+            rec.event_center[0]["category"],
+            "Pressure falling fast: Paris"
+        );
+
+        // Next refresh still falling: stays quiet.
+        let mut rec = Recorded::default();
+        n.displayed(
+            &mut rec,
+            &data,
+            &settings,
+            Some(&loc),
+            CachedProducts::default(),
+            false,
+            now + chrono::Duration::minutes(15),
+        );
+        assert!(rec.toasts.is_empty());
     }
 }

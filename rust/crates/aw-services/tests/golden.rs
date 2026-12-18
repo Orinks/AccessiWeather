@@ -379,6 +379,22 @@ fn settings_and_locations_export_documents() {
         exported.remove("air_quality_alert_threshold_european"),
         Some(json!("poor"))
     );
+    assert_eq!(
+        exported.remove("pressure_change_alerts_enabled"),
+        Some(json!(false))
+    );
+    assert_eq!(
+        exported.remove("pressure_change_alert_direction"),
+        Some(json!("both"))
+    );
+    assert_eq!(
+        exported.remove("pressure_change_alert_threshold_mb"),
+        Some(json!(4.0))
+    );
+    assert_eq!(
+        exported.remove("pressure_change_alert_hours"),
+        Some(json!(3))
+    );
     for key in [
         "notify_spc_mcd",
         "notify_wpc_mpd",

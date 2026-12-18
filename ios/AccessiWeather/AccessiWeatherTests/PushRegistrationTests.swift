@@ -13,12 +13,13 @@ final class PushRegistrationTests: XCTestCase {
         let london = SavedLocation(name: "London", latitude: 51.5074, longitude: -0.1278)
         let body = PushRegistration.body(
             token: "ab", enabled: true, severities: ["severe"], notifyUnknown: false,
-            events: events, pirateWeatherKey: " key ", locations: [nyc, london]
+            criticalAlerts: true, events: events, pirateWeatherKey: " key ", locations: [nyc, london]
         )
         let locations = try XCTUnwrap(body["locations"] as? [[String: Any]])
         XCTAssertEqual(locations.map { $0["name"] as? String }, ["New York", "London"])
         XCTAssertEqual(locations.first?["id"] as? String, nyc.id.uuidString)
         XCTAssertEqual(body["severities"] as? [String], ["severe"])
+        XCTAssertEqual(body["criticalAlerts"] as? Bool, true)
         XCTAssertEqual(body["environment"] as? String, "sandbox")
         XCTAssertEqual(body["pirateWeatherKey"] as? String, "key")
         let sent = try XCTUnwrap(body["events"] as? [String: Bool])

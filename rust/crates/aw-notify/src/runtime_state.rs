@@ -26,13 +26,15 @@ pub const LEGACY_ALERT_STATE_FILE: &str = "alert_state.json";
 pub const LEGACY_NOTIFICATION_EVENT_STATE_FILE: &str = "notification_event_state.json";
 
 /// The two sections Python's `_SECTION_DEFAULTS` knows about, plus the
-/// Rust-only air quality alert section (absent from [`default_state`], so
-/// the file only gains it once that feature has something to remember).
+/// Rust-only air quality and pressure alert sections (absent from
+/// [`default_state`], so the file only gains them once those features have
+/// something to remember).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Alerts,
     NotificationEvents,
     AirQualityAlerts,
+    PressureAlerts,
 }
 
 impl Section {
@@ -41,6 +43,7 @@ impl Section {
             Section::Alerts => "alerts",
             Section::NotificationEvents => "notification_events",
             Section::AirQualityAlerts => "air_quality_alerts",
+            Section::PressureAlerts => "pressure_alerts",
         }
     }
 
@@ -49,7 +52,7 @@ impl Section {
         match self {
             Section::Alerts => Some(LEGACY_ALERT_STATE_FILE),
             Section::NotificationEvents => Some(LEGACY_NOTIFICATION_EVENT_STATE_FILE),
-            Section::AirQualityAlerts => None,
+            Section::AirQualityAlerts | Section::PressureAlerts => None,
         }
     }
 
@@ -297,7 +300,7 @@ fn load_legacy_section(config_root: &Path, section: Section) -> Option<Map<Strin
                 },
             })
         }
-        Section::AirQualityAlerts => return None,
+        Section::AirQualityAlerts | Section::PressureAlerts => return None,
     };
     Some(merge_nested(&section.defaults(), &as_map(overlay)))
 }

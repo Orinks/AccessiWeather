@@ -29,6 +29,10 @@ const RUST_ONLY_SETTINGS: &[&str] = &[
     "air_quality_alerts_enabled",
     "air_quality_alert_threshold_us",
     "air_quality_alert_threshold_european",
+    "pressure_change_alerts_enabled",
+    "pressure_change_alert_direction",
+    "pressure_change_alert_threshold_mb",
+    "pressure_change_alert_hours",
     "show_local_official_readings",
     "notify_spc_mcd",
     "notify_wpc_mpd",
@@ -50,6 +54,10 @@ fn rust_only_default(key: &str) -> Option<Value> {
             Some(Value::String("unhealthy_for_sensitive_groups".into()))
         }
         "air_quality_alert_threshold_european" => Some(Value::String("poor".into())),
+        "pressure_change_alerts_enabled" => Some(Value::Bool(false)),
+        "pressure_change_alert_direction" => Some(Value::String("both".into())),
+        "pressure_change_alert_threshold_mb" => Some(Value::from(4.0)),
+        "pressure_change_alert_hours" => Some(Value::from(3)),
         "notify_spc_mcd"
         | "notify_wpc_mpd"
         | "notify_spc_outlook_upgrade"

@@ -149,11 +149,13 @@ extension AppModel {
         push.onTokenChange = { [weak self] in Task { await self?.syncPush() } }
         push.requestToken()
         let authorized = await notificationsAuthorized()
+        let criticalAuthorized = await criticalAlertsAuthorized()
         let locations = settings.pushLocations(all: locationStore.locations, selected: selectedLocation)
         await push.sync(
             enabled: authorized && settings.anyNotificationsEnabled,
             severities: settings.pushSeverities,
             notifyUnknown: settings.pushNotifyUnknown,
+            criticalAlerts: criticalAuthorized && settings.pushCriticalAlerts,
             events: settings.eventNotificationSettings,
             pirateWeatherKey: KeychainStore.read(.pirateWeather),
             locations: locations
@@ -254,7 +256,15 @@ extension AppModel {
 
     // MARK: - Posting
 
-    private func post(_ notice: AlertNotice) async {
+    nonisolated static func isCriticalEligibleSeverity(_ severity: String) -> Bool {
+        ["extreme", "severe"].contains(severity.lowercased())
+    }
+
+    nonisolated static func alertNotificationContent(
+        for notice: AlertNotice,
+        soundName: String?,
+        criticalAlertsEnabled: Bool
+    ) -> UNMutableNotificationContent {
         let alert = notice.alert
         let content = UNMutableNotificationContent()
         switch notice.reason {
@@ -265,24 +275,50 @@ extension AppModel {
         content.subtitle = notice.locationName
         content.body = alert.headline ?? alert.areaDescription ?? notice.locationName
         content.threadIdentifier = notice.locationID.uuidString
-        if ["extreme", "severe"].contains(alert.severity.lowercased()) {
-            content.interruptionLevel = .timeSensitive
-        }
         content.userInfo = [
             NotificationRouter.alertIDKey: alert.id,
             NotificationRouter.locationIDKey: notice.locationID.uuidString,
         ]
+        let isHighSeverity = isCriticalEligibleSeverity(alert.severity)
+        if criticalAlertsEnabled && isHighSeverity {
+            content.interruptionLevel = .critical
+            if let soundName {
+                content.sound = .criticalSoundNamed(UNNotificationSoundName(soundName))
+            } else {
+                content.sound = .defaultCritical
+            }
+        } else {
+            if isHighSeverity {
+                content.interruptionLevel = .timeSensitive
+            }
+            if let soundName {
+                content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
+            } else {
+                content.sound = .default
+            }
+        }
+        return content
+    }
+
+    private func post(_ notice: AlertNotice) async {
+        let alert = notice.alert
         let soundName: String? = switch notice.reason {
         case .updated:
             sounds.notificationSoundName(for: .alertUpdated)
         case .new, .escalated:
             sounds.notificationSoundName(forAlertEvent: alert.event, severity: alert.severity)
         }
-        if let soundName {
-            content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
+        let criticalEnabled: Bool
+        if settings.criticalAlertsEnabled {
+            criticalEnabled = await criticalAlertsAuthorized()
         } else {
-            content.sound = .default
+            criticalEnabled = false
         }
+        let content = Self.alertNotificationContent(
+            for: notice,
+            soundName: soundName,
+            criticalAlertsEnabled: criticalEnabled
+        )
         let request = UNNotificationRequest(identifier: "alert-\(alert.id)", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }

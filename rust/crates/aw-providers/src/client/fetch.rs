@@ -148,13 +148,17 @@ impl WeatherClient {
         weather: &mut WeatherData,
     ) -> SourceResult<()> {
         let settings = &cfg.settings;
+        let mut hourly_hours = selection::hourly_hours_for_pressure_outlook(
+            settings.hourly_forecast_hours,
+            settings.trend_hours,
+        );
+        if settings.pressure_change_alerts_enabled {
+            hourly_hours = hourly_hours.max(settings.pressure_change_alert_hours.clamp(1, 24));
+        }
         let (current, forecast, hourly) = cfg.sources.openmeteo.get_all_data(
             location,
             selection::forecast_days_for_source(settings.forecast_duration_days, OPENMETEO),
-            selection::hourly_hours_for_pressure_outlook(
-                settings.hourly_forecast_hours,
-                settings.trend_hours,
-            ),
+            hourly_hours,
         )?;
         weather.current = current;
         weather.forecast = forecast;
