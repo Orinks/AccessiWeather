@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: SettingsStore
 
@@ -9,6 +10,7 @@ struct SettingsView: View {
     @State private var avwxKey = KeychainStore.read(.avwx)
     @State private var openRouterKey = KeychainStore.read(.openRouter)
     @State private var notificationPermissionDenied = false
+    @State private var criticalAlertPermissionDenied = false
     @State private var isShowingSoundEvents = false
 
     private var appVersion: String {
@@ -41,6 +43,16 @@ struct SettingsView: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text("Allow notifications for AccessiWeather in the Settings app to be told about new weather alerts.")
+            }
+            .alert("Critical Alerts Are Off", isPresented: $criticalAlertPermissionDenied) {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Allow Critical Alerts for AccessiWeather in the Settings app so Extreme and Severe warnings can bypass Mute and Focus.")
             }
         }
     }
@@ -100,15 +112,21 @@ struct SettingsView: View {
                         return
                     }
                     Task {
-                        let granted = await model.requestNotificationPermission()
+                        let granted = await model.requestNotificationPermission(
+                            includeCriticalAlerts: settings.criticalAlertsEnabled
+                        )
                         if !granted {
                             settings.alertNotificationsEnabled = false
                             notificationPermissionDenied = true
+                        } else if settings.criticalAlertsEnabled, !(await model.criticalAlertsAuthorized()) {
+                            settings.criticalAlertsEnabled = false
                         }
                         await model.syncPush()
                     }
                 }
             Group {
+                Toggle("Critical alerts for Extreme and Severe warnings", isOn: criticalAlertsToggle)
+                    .accessibilityHint("Plays Extreme and Severe alert notifications even when muted or in Do Not Disturb")
                 Picker("Notify for", selection: $settings.alertsForAllLocations) {
                     Text("All saved locations").tag(true)
                     Text("Selected location only").tag(false)
@@ -137,7 +155,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader("Alerts")
         } footer: {
-            Text("Alerts for the locations chosen in Notify for are checked on this schedule while AccessiWeather is open. In the background, iOS decides when to check, usually every 15 to 60 minutes; it won't check after you close the app from the app switcher or when Background App Refresh is off. Notifications play the selected sound pack's alert cue when Sounds are on.")
+            Text("Alerts for the locations chosen in Notify for are checked on this schedule while AccessiWeather is open. In the background, iOS decides when to check, usually every 15 to 60 minutes; it won't check after you close the app from the app switcher or when Background App Refresh is off. Critical alerts bypass Mute and Focus for Extreme and Severe warnings when enabled here and in iOS Settings. Notifications play the selected sound pack's alert cue when Sounds are on.")
         }
     }
 
@@ -168,6 +186,28 @@ struct SettingsView: View {
             settings.notifyMinor,
             settings.notifyUnknown,
         ]
+    }
+
+    /// A toggle binding that asks for Critical Alerts permission when switched on.
+    private var criticalAlertsToggle: Binding<Bool> {
+        Binding(
+            get: { settings.criticalAlertsEnabled },
+            set: { enabled in
+                settings.criticalAlertsEnabled = enabled
+                guard enabled else {
+                    Task { await model.syncPush() }
+                    return
+                }
+                Task {
+                    let granted = await model.requestCriticalAlertPermission()
+                    if !granted {
+                        settings.criticalAlertsEnabled = false
+                        criticalAlertPermissionDenied = true
+                    }
+                    await model.syncPush()
+                }
+            }
+        )
     }
 
     /// A toggle binding that asks for notification permission when switched on.

@@ -71,6 +71,7 @@
 		B064C32DC463F2FFD5D886D4 /* OpenMeteoClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88B995A72838023DA7FCE61B /* OpenMeteoClient.swift */; };
 		B0A8C3DCB1C1EF52348E6A63 /* AviationAdvisories.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1761CC4B0C3F2847B577FA02 /* AviationAdvisories.swift */; };
 		B0F97CA4333EB0418686F81C /* LocationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE652BCF2C70FFAD2FA7AFFF /* LocationsView.swift */; };
+		B53CF51C10EFA721119C58A7 /* CriticalAlertsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AA2CD1913A12BEE950BB649 /* CriticalAlertsTests.swift */; };
 		B8F54D1D17A353E7FB3014A0 /* PushRegistrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3E7D172D399CD123AF0B24A /* PushRegistrationTests.swift */; };
 		B9655AD71AA927599755E1A6 /* SoundPackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE95C55D6EBA13C1263F19AF /* SoundPackTests.swift */; };
 		C35943C081EF6955833D7C58 /* AviationWeatherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D6E19F5CE7034B8512AB26 /* AviationWeatherView.swift */; };
@@ -126,6 +127,7 @@
 		1FF7DBFB874C4A60A503135A /* WeatherModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherModels.swift; sourceTree = "<group>"; };
 		23758312FA0ECCA217CDD140 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		2662C743328DA0610DD9057D /* AlertsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertsView.swift; sourceTree = "<group>"; };
+		2AA2CD1913A12BEE950BB649 /* CriticalAlertsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CriticalAlertsTests.swift; sourceTree = "<group>"; };
 		30F430B52BDF4602B71DEF2B /* PirateWeatherClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PirateWeatherClient.swift; sourceTree = "<group>"; };
 		31FFA52604C3336368C506A9 /* WeatherFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherFormatter.swift; sourceTree = "<group>"; };
 		3C991B43F020EE5AD7312DB0 /* DailyForecastTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyForecastTests.swift; sourceTree = "<group>"; };
@@ -380,6 +382,7 @@
 				DCB6F23A9338D3BD57222E16 /* AirNowClientTests.swift */,
 				1FA0F256BFA9900D2396839A /* AlertNotificationGateTests.swift */,
 				C8F37B285470715FC3AECF8F /* AviationAdvisoriesTests.swift */,
+				2AA2CD1913A12BEE950BB649 /* CriticalAlertsTests.swift */,
 				3C991B43F020EE5AD7312DB0 /* DailyForecastTests.swift */,
 				7E4FC8F7CF48A0E225242C5C /* DataFusionTests.swift */,
 				91B78119A095D819B10A7965 /* IEMClientTests.swift */,
@@ -665,6 +668,7 @@
 				6A557E18626DA8F988C51FAE /* AirNowClientTests.swift in Sources */,
 				984AA31C2FE402C39B31DEBC /* AlertNotificationGateTests.swift in Sources */,
 				A4FA50D1311633887186C58F /* AviationAdvisoriesTests.swift in Sources */,
+				B53CF51C10EFA721119C58A7 /* CriticalAlertsTests.swift in Sources */,
 				2466D3A9B8B5E7FA867136E2 /* DailyForecastTests.swift in Sources */,
 				FF5C5DE5179E413CA7DE41ED /* DataFusionTests.swift in Sources */,
 				5A31069D342DC65F253A57FC /* IEMClientTests.swift in Sources */,
