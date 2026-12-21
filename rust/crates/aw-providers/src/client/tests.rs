@@ -301,6 +301,108 @@ fn fakes_with(table: Value) -> Arc<Fakes> {
     fakes
 }
 
+#[test]
+fn description_and_forecasts_do_not_prevent_a_temperature_fallback() {
+    let fakes = fakes_with(json!({
+        "pirateweather": {
+            "current": {"value": {"condition": "Clear", "visibility_miles": 10.0}},
+            "forecast": {"value": {"periods": [{"name": "Today", "temperature": 42}]}},
+            "hourly": {"value": {"periods": [{"start_time": "2026-12-19T15:00:00Z", "temperature": 38}]}},
+            "alerts": {"value": null}, "minutely": {"value": null}
+        },
+        "nws": {"all": {"value": [{"temperature_f": 23}, null, "Discussion", null, null, null]}},
+        "openmeteo": {"current": {"value": null}},
+        "aviation": {"station": {"value": [null, null]}}
+    }));
+    let settings = AppSettings {
+        auto_sources_us: vec!["pirateweather".into(), "nws".into()],
+        auto_mode_api_budget: "balanced".into(),
+        ..AppSettings::default()
+    };
+    let client = WeatherClient::new(sources(&fakes, true, false), settings, "auto", None);
+    let weather = client.get_weather_data(&us(), true);
+    let current = weather.current.unwrap();
+    assert_eq!(current.condition.as_deref(), Some("Clear"));
+    assert_eq!(current.temperature_f, Some(23.0));
+    assert_eq!(current.visibility_miles, Some(10.0));
+    assert!(weather.forecast.unwrap().has_data());
+    assert!(weather.hourly_forecast.unwrap().has_data());
+}
+
+#[test]
+fn automatic_keeps_nws_readings_when_pirate_weather_rejects_the_key() {
+    use crate::http::FixtureClient;
+    use crate::nws::NwsClient;
+    use aw_core::display::WeatherPresenter;
+
+    let mut location = Location::new("Grand Rapids", 42.96, -85.67).with_country("US");
+    let observation = json!({"properties": {
+        "timestamp": "2026-12-19T15:00:00Z", "textDescription": "Clear",
+        "temperature": {"value": -5, "unitCode": "wmoUnit:degC", "qualityControl": "S"},
+        "relativeHumidity": {"value": 78, "qualityControl": "S"},
+        "windSpeed": {"value": 18, "unitCode": "wmoUnit:km_h-1", "qualityControl": "S"},
+        "barometricPressure": {"value": 101300, "unitCode": "wmoUnit:Pa", "qualityControl": "S"},
+        "visibility": {"value": 16093.44, "qualityControl": "C"}
+    }});
+    let http = FixtureClient::new()
+        .with_response("https://api.weather.gov/points/", 200,
+            r#"{"properties":{"observationStations":"https://api.weather.gov/gridpoints/GRR/1,1/stations"}}"#)
+        .with_response("https://api.weather.gov/gridpoints/", 200,
+            r#"{"features":[{"properties":{"stationIdentifier":"KGRR"}}]}"#)
+        .with_response("https://api.weather.gov/stations/KGRR/observations/latest", 200,
+            &observation.to_string());
+    let mut nws = NwsClient::new(&http);
+    nws.now = Some("2026-12-19T15:10:00Z".parse().unwrap());
+    let current = nws.current_conditions(&mut location).unwrap().unwrap();
+    let fakes = fakes_with(json!({
+        "nws": {"all": {"value": [current, null, "Discussion", null, null, null]}},
+        "pirateweather": {"current": {"error": "HTTP 401"}, "minutely": {"error": "HTTP 401"}},
+        "openmeteo": {"current": {"value": null}},
+        "aviation": {"station": {"value": [null, null]}}
+    }));
+    for budget in ["economy", "balanced", "max_coverage"] {
+        let settings = AppSettings {
+            auto_sources_us: vec!["pirateweather".into(), "nws".into()],
+            auto_mode_api_budget: budget.into(),
+            show_visibility: true,
+            ..AppSettings::default()
+        };
+        let client =
+            WeatherClient::new(sources(&fakes, true, false), settings.clone(), "auto", None);
+        let weather = client.get_weather_data(&location, true);
+        let attribution = weather.source_attribution.as_ref().unwrap();
+        assert!(attribution.failed_sources.contains("pirateweather"));
+        let panel = WeatherPresenter::new(&settings)
+            .present(&weather)
+            .current_conditions
+            .unwrap();
+        assert_eq!(panel.description, "Clear");
+        for (field, label) in [
+            ("temperature_f", "Temperature"),
+            ("humidity", "Humidity"),
+            ("wind_speed_mph", "Wind"),
+            ("pressure_in", "Pressure"),
+            ("visibility_miles", "Visibility"),
+        ] {
+            assert_eq!(
+                attribution.field_sources.get(field).map(String::as_str),
+                Some("nws"),
+                "{budget} {field}: {}",
+                panel.fallback_text
+            );
+            let prefix = format!("{label}: ");
+            assert!(
+                panel.fallback_text.lines().any(|line| line
+                    .strip_prefix(&prefix)
+                    .is_some_and(|value| value.contains(|c: char| c.is_ascii_digit()))),
+                "{budget} {label}: {}",
+                panel.fallback_text
+            );
+        }
+        assert_eq!(weather.current.unwrap().temperature_f, Some(23.0));
+    }
+}
+
 fn hourly_rain_at(start: DateTime<Utc>, hours_ahead: i64) -> HourlyForecast {
     HourlyForecast {
         periods: (0..8)

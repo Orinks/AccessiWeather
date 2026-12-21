@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - NOAA Weather Radio has an Open on Broadcastify button that opens the feed page for 123 transmitters, including ones the app can't play, like Winston-Salem.
 
 ### Fixed
+- Current conditions now keep valid NWS readings when Pirate Weather fails and check nearby stations if the first lacks a temperature.
 - The NOAA Weather Radio dialog now opens big enough to show Show unavailable stations and every button without resizing.
 - On iOS, VoiceOver no longer lands on dimmed Switch Location, Refresh, Edit, or Clear toolbar buttons when inactive, and now reads UV safety tips and aviation METAR/TAF messages.
 - On iOS, previewing a sound pack in Settings now plays the same alert sample sound as the desktop app.

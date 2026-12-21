@@ -198,7 +198,9 @@ pub fn station_sort_key(feature: &Value) -> (u8, f64, String) {
     (priority, distance, station_id)
 }
 
-/// `_scrub_measurements`: blank out values whose QC code is not V, C or absent.
+/// Keep unflagged readings and MADIS coarse pass, screened, verified or
+/// manually accepted readings. Preliminary and failed checks stay excluded.
+/// https://madis.ncep.noaa.gov/madis_sfc_qc_notes.shtml
 pub fn scrub_measurements(properties: &mut Value) {
     const KEYS: [&str; 11] = [
         "temperature",
@@ -219,7 +221,7 @@ pub fn scrub_measurements(properties: &mut Value) {
         };
         let valid = match measurement.get("qualityControl") {
             None | Some(Value::Null) => true,
-            Some(Value::String(qc)) => qc == "V" || qc == "C",
+            Some(Value::String(qc)) => matches!(qc.as_str(), "C" | "S" | "V" | "G"),
             Some(_) => false,
         };
         if !valid {
@@ -457,16 +459,26 @@ mod tests {
     }
 
     #[test]
-    fn scrub_blanks_failed_qc() {
+    fn scrub_keeps_passing_measurements_and_rejects_untrusted_flags() {
         let mut props = json!({
             "temperature": {"value": 1.0, "qualityControl": "Z"},
             "dewpoint": {"value": 2.0, "qualityControl": "V"},
             "windSpeed": {"value": 3.0},
+            "relativeHumidity": {"value": 80, "qualityControl": "G"},
+            "barometricPressure": {"value": 100000, "qualityControl": "S"},
+            "windGust": {"value": 55, "qualityControl": "Q"},
+            "windDirection": {"value": 90, "qualityControl": "B"},
+            "visibility": {"value": 500, "qualityControl": "X"},
         });
         scrub_measurements(&mut props);
         assert_eq!(props["temperature"]["value"], Value::Null);
         assert_eq!(props["dewpoint"]["value"], json!(2.0));
         assert_eq!(props["windSpeed"]["value"], json!(3.0));
+        assert_eq!(props["relativeHumidity"]["value"], json!(80));
+        assert_eq!(props["barometricPressure"]["value"], json!(100000));
+        for field in ["windGust", "windDirection", "visibility"] {
+            assert_eq!(props[field]["value"], Value::Null);
+        }
     }
 
     #[test]
