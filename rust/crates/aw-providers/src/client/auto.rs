@@ -54,8 +54,10 @@ pub(super) fn should_enrich_nws_discussion(weather: &WeatherData) -> bool {
 
 fn has_core_data(source: Option<&SourceData>) -> bool {
     source.is_some_and(|s| {
-        s.current.as_ref().is_some_and(CurrentConditions::has_data)
-            && s.forecast.as_ref().is_some_and(Forecast::has_data)
+        // A description alone is worth displaying, but still needs a fallback.
+        s.current.as_ref().is_some_and(|c| {
+            c.temperature.is_some() || c.temperature_f.is_some() || c.temperature_c.is_some()
+        }) && s.forecast.as_ref().is_some_and(Forecast::has_data)
             && s.hourly_forecast
                 .as_ref()
                 .is_some_and(HourlyForecast::has_data)

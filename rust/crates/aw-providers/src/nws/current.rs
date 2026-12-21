@@ -85,7 +85,7 @@ impl NwsClient<'_> {
     }
 
     /// `_select_best_observation`: the first fresh observation with a
-    /// temperature or description wins; otherwise the best-scoring fallback,
+    /// temperature wins; otherwise the best-scoring fallback,
     /// fresh before stale. At most ten stations are tried.
     fn select_best_observation(&self, features: &[Value]) -> Option<CurrentConditions> {
         let mut sorted: Vec<&Value> = features.iter().collect();
@@ -132,15 +132,10 @@ impl NwsClient<'_> {
 
             let has_temperature =
                 current.temperature_f.is_some() || current.temperature_c.is_some();
-            let has_description = current
-                .condition
-                .as_deref()
-                .is_some_and(|c| !c.trim().is_empty());
-            let score = current_data_score(&current);
-
-            if !stale && (has_temperature || has_description) {
+            if !stale && has_temperature {
                 return Some(current);
             }
+            let score = current_data_score(&current);
             if score == 0 {
                 continue;
             }
@@ -194,5 +189,37 @@ fn missing(what: &str) -> HttpError {
     HttpError::Json {
         url: String::new(),
         message: format!("missing {what}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::FixtureClient;
+    use serde_json::json;
+
+    #[test]
+    fn description_only_station_is_a_fallback_until_a_fresh_temperature_is_found() {
+        let stations = [
+            json!({"properties": {"stationIdentifier": "KAAA", "distance": {"value": 100}}}),
+            json!({"properties": {"stationIdentifier": "KBBB", "distance": {"value": 500}}}),
+        ];
+        for (time, expected) in [("15:00", Some(0.0)), ("06:00", None)] {
+            let http = FixtureClient::new()
+                .with_response("https://api.weather.gov/stations/KAAA/", 200,
+                    r#"{"properties":{"timestamp":"2026-12-19T15:05:00Z","textDescription":"Clear","temperature":{"value":30,"qualityControl":"X"}}}"#)
+                .with_response("https://api.weather.gov/stations/KBBB/", 200,
+                    &json!({"properties": {
+                        "timestamp": format!("2026-12-19T{time}:00Z"),
+                        "temperature": {"value": 0, "qualityControl": "V"}
+                    }}).to_string());
+            let mut nws = NwsClient::new(&http);
+            nws.now = Some("2026-12-19T15:10:00Z".parse().unwrap());
+            let current = nws.select_best_observation(&stations).unwrap();
+            assert_eq!(current.temperature_c, expected);
+            if expected.is_none() {
+                assert_eq!(current.condition.as_deref(), Some("Clear"));
+            }
+        }
     }
 }
