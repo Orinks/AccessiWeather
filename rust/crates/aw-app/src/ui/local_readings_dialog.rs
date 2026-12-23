@@ -10,9 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aw_core::Location;
-use aw_providers::regional::{
-    default_sources, fetch_local_readings, LocalReadingsReport, TimeStyle,
-};
+use aw_providers::regional::{fetch_local_readings, sources, LocalReadingsReport, TimeStyle};
 use chrono::{DateTime, Utc};
 use wxdragon::prelude::*;
 
@@ -23,6 +21,11 @@ use super::main_window::{message_box, window};
 use crate::app::with_state;
 
 const CAPTION: &str = "Local Readings";
+/// Shown under the intro when nearby personal and mesonet stations are on.
+pub(crate) const PERSONAL_STATIONS_NOTE: &str = "Personal (CWOP) and mesonet station readings \
+     come from NOAA MADIS. Backyard stations can be badly placed, so treat them as a rough \
+     guide. NOAA and its data providers make no promise about the accuracy or reliability of \
+     this data. Readings that failed MADIS quality checks are left out.";
 pub(crate) const MSG_TURNED_OFF: &str = "Local official readings are turned off. You can turn \
      them on in Settings, on the Display tab, under Extra weather details.";
 
@@ -80,6 +83,7 @@ fn report_view(report: &LocalReadingsReport, style: &TimeStyle<'_>) -> ReportVie
 
 struct LocalReadingsDialog {
     location: Location,
+    personal_stations: bool,
     status_label: StaticText,
     readings_text: TextCtrl,
     refresh_button: Button,
@@ -100,11 +104,12 @@ pub(crate) fn show_local_readings_dialog() {
     let (Some(w), Some(state)) = (window(), with_state()) else {
         return;
     };
-    let (location, enabled) = {
+    let (location, enabled, personal_stations) = {
         let st = state.borrow();
         (
             st.config.current_location.clone(),
             st.config.settings.show_local_official_readings,
+            st.config.settings.show_personal_weather_stations,
         )
     };
     let Some(location) = location else {
@@ -143,6 +148,19 @@ pub(crate) fn show_local_readings_dialog() {
     intro.wrap(700);
     intro.set_name("About local readings");
     sizer.add(&intro, 0, SizerFlag::All, 15);
+    if personal_stations {
+        let note = StaticText::builder(&panel)
+            .with_label(PERSONAL_STATIONS_NOTE)
+            .build();
+        note.wrap(700);
+        note.set_name("About personal and mesonet stations");
+        sizer.add(
+            &note,
+            0,
+            SizerFlag::Left | SizerFlag::Right | SizerFlag::Bottom,
+            15,
+        );
+    }
 
     let status_label = StaticText::builder(&panel)
         .with_label("Loading local readings...")
@@ -195,6 +213,7 @@ pub(crate) fn show_local_readings_dialog() {
 
     let d = Rc::new(LocalReadingsDialog {
         location,
+        personal_stations,
         status_label,
         readings_text,
         refresh_button,
@@ -227,8 +246,9 @@ impl LocalReadingsDialog {
         self.status_label.set_label("Loading local readings...");
         text_colour(&self.status_label, false);
         let location = self.location.clone();
+        let personal_stations = self.personal_stations;
         in_background(
-            move |http| fetch_local_readings(http, &location, &default_sources()),
+            move |http| fetch_local_readings(http, &location, &sources(personal_stations)),
             |report| {
                 let Some(d) = open_dialog() else { return };
                 d.show(&report, Utc::now());

@@ -368,6 +368,10 @@ pub struct AppSettings {
     /// Official station readings near each location (View > Local Readings).
     #[serde(default = "d_true")]
     pub show_local_official_readings: bool,
+    /// Add nearby personal (CWOP) and mesonet stations from NOAA MADIS to
+    /// Local Readings. Off by default: backyard stations vary in accuracy.
+    #[serde(default)]
+    pub show_personal_weather_stations: bool,
     #[serde(default = "d_parallel_timeout")]
     pub parallel_fetch_timeout: f64,
     #[serde(default = "d_max_coverage")]
