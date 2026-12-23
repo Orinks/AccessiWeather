@@ -60,8 +60,16 @@ fn script(data: &WeatherData, current: &str) -> String {
             }
         }
     }
-    lines.push("That's your local forecast from AccessiWeather.".into());
+    lines.push(CLOSING.into());
     lines.join("\n\n")
+}
+
+const CLOSING: &str = "That's your local forecast from AccessiWeather.";
+const COMMENTARY: &str = "\n\nAI commentary. Check official forecasts for details.\n\n";
+
+/// The radar segment goes just before the sign-off, keeping any commentary after it.
+fn with_radar(transcript: &str, radar: &str) -> String {
+    transcript.replacen(CLOSING, &format!("{radar}\n\n{CLOSING}"), 1)
 }
 
 fn phrases(text: &str) -> Vec<String> {
@@ -277,6 +285,7 @@ pub(super) fn show() {
         return;
     };
     let name = data.location.name.clone();
+    let place = data.location.clone();
     let report = script(data, &w.current_conditions.get_value());
     let settings = st.config.settings.clone();
     let cache = st.ai_explanation_cache.clone();
@@ -313,10 +322,29 @@ pub(super) fn show() {
         .build();
     s.add(&speech_only, 0, SizerFlag::All, 5);
     let label = StaticText::builder(&panel)
-        .with_label("Ready. Play reads the transcript offline.")
+        .with_label("Checking local radar. Play reads the transcript offline.")
         .build();
     label.set_name("Broadcast status");
     s.add(&label, 0, SizerFlag::Expand | SizerFlag::All, 5);
+    // Not a Job: the radar check must not block Play, and closing ends it.
+    let closed = Arc::new(AtomicBool::new(false));
+    let open = closed.clone();
+    in_background(
+        move |http| aw_providers::radar::local_report(http, &place, chrono::Utc::now()),
+        move |result| {
+            if open.load(Ordering::Acquire) {
+                return;
+            }
+            label.set_label(match result {
+                Ok(Some(radar)) => {
+                    transcript.set_value(&with_radar(&transcript.get_value(), &radar));
+                    "Local radar added. Play reads the transcript offline."
+                }
+                Ok(None) => "Ready. Local radar covers US locations only.",
+                Err(_) => "Local radar is unavailable right now. Play reads the forecast.",
+            });
+        },
+    );
     let button = |title: &str| {
         let b = Button::builder(&panel).with_label(title).build();
         s.add(&b, 0, SizerFlag::Expand | SizerFlag::All, 3);
@@ -357,12 +385,13 @@ pub(super) fn show() {
             status(label, ai_summary::NOT_CONFIGURED);
             return;
         }
-        let (settings, cache, name, report) = (
-            settings.clone(),
-            cache.clone(),
-            name.clone(),
-            report.clone(),
-        );
+        let current = transcript.get_value();
+        let report = current
+            .split(COMMENTARY)
+            .next()
+            .unwrap_or(&current)
+            .to_owned();
+        let (settings, cache, name) = (settings.clone(), cache.clone(), name.clone());
         run(label, transcript, Task::Commentary, move |job| {
             let summary = ai_summary::explain_text_product(
                 &settings,
@@ -376,10 +405,7 @@ pub(super) fn show() {
             )?;
             Ok((
                 "AI commentary added to transcript.",
-                Some(format!(
-                    "{report}\n\nAI commentary. Check official forecasts for details.\n\n{}",
-                    summary.text
-                )),
+                Some(format!("{report}{COMMENTARY}{}", summary.text)),
             ))
         });
     });
@@ -398,6 +424,7 @@ pub(super) fn show() {
     });
     choice.set_focus();
     dialog.show_modal();
+    closed.store(true, Ordering::Release);
     stop();
     dialog.destroy();
 }
@@ -444,6 +471,15 @@ mod tests {
         let report = script(&data, "unrelated current conditions");
         assert!(report.contains("Salem") && report.contains("saved report"));
         assert!(!report.contains("unrelated"));
+    }
+    #[test]
+    fn radar_goes_before_sign_off_and_keeps_commentary() {
+        let data = WeatherData::new(aw_core::Location::new("Salem", 44.9, -123.0));
+        let t = format!("{}{COMMENTARY}Breezy.", script(&data, ""));
+        let t = with_radar(&t, "Local radar. Quiet.");
+        assert!(t.contains(&format!(
+            "Local radar. Quiet.\n\n{CLOSING}{COMMENTARY}Breezy."
+        )));
     }
     #[test]
     fn speech_chunks_keep_word_order() {

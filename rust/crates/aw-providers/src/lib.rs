@@ -12,6 +12,7 @@ pub mod nws;
 pub mod openmeteo;
 pub mod pirateweather;
 pub mod products;
+pub mod radar;
 pub mod regional;
 pub mod surf_conditions;
 
