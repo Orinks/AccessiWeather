@@ -13,7 +13,7 @@
 //! active focus level until the user tabs into the content.
 
 mod advanced;
-mod ai_summary;
+pub(super) mod ai_summary;
 mod national;
 mod panel;
 mod state;

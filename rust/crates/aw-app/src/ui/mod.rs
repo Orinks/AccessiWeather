@@ -5,6 +5,7 @@ mod ai_model_check;
 mod alert_dialog;
 mod assistant_host;
 mod aviation_dialog;
+mod broadcast;
 mod commands;
 mod community_packs_dialog;
 mod data_dialogs;

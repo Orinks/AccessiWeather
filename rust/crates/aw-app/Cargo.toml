@@ -10,6 +10,8 @@ name = "accessiweather"
 path = "src/main.rs"
 
 [dependencies]
+local-tts-core = { git = "https://github.com/GarAlex/local-tts", rev = "61efef0c129dff71c4ff93e0639ce290aeb674ca", features = ["download"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "vorbis", "wav", "flac"] }
 aw-core.workspace = true
 aw-notify.workspace = true
 aw-providers.workspace = true

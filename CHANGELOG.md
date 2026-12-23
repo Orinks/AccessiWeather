@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- On desktop, choose View, Local Broadcast to read your forecast, listen with optional offline Kokoro voices or request AI commentary.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.
 - In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
