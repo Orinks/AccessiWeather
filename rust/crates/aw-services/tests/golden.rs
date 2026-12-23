@@ -365,6 +365,10 @@ fn settings_and_locations_export_documents() {
         exported.remove("show_local_official_readings"),
         Some(json!(true))
     );
+    assert_eq!(
+        exported.remove("show_personal_weather_stations"),
+        Some(json!(false))
+    );
     assert_eq!(exported.remove("air_quality_index"), Some(json!("auto")));
     assert_eq!(exported.remove("pollen_source"), Some(json!("auto")));
     assert_eq!(

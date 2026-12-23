@@ -12,6 +12,7 @@
 //! an entry in [`default_sources`].
 
 pub mod germany;
+pub mod madis;
 pub mod metar;
 pub mod singapore;
 
@@ -116,6 +117,18 @@ pub fn default_sources() -> Vec<Box<dyn RegionalSource>> {
         Box::new(germany::BrightSkyDwd::default()),
         Box::new(metar::NearestMetar::default()),
     ]
+}
+
+/// [`default_sources`], plus nearby personal and mesonet stations from
+/// NOAA MADIS (just before the airport baseline) when the user has turned
+/// them on.
+pub fn sources(include_personal_stations: bool) -> Vec<Box<dyn RegionalSource>> {
+    let mut list = default_sources();
+    if include_personal_stations {
+        let at = list.len().saturating_sub(1);
+        list.insert(at, Box::new(madis::MadisNearby::default()));
+    }
+    list
 }
 
 /// One source's failure, kept so the dialog can say what's missing.
@@ -450,6 +463,18 @@ mod tests {
             .collect();
         assert_eq!(covering, vec![metar::SOURCE_NAME]);
         assert_eq!(sources.last().unwrap().name(), metar::SOURCE_NAME);
+    }
+
+    #[test]
+    fn personal_stations_are_opt_in_and_come_before_the_baseline() {
+        let names = |list: Vec<Box<dyn RegionalSource>>| -> Vec<&'static str> {
+            list.iter().map(|s| s.name()).collect()
+        };
+        assert_eq!(names(sources(false)), names(default_sources()));
+        let with = names(sources(true));
+        assert_eq!(with.len(), default_sources().len() + 1);
+        assert_eq!(with[with.len() - 2], madis::SOURCE_NAME);
+        assert_eq!(with.last(), Some(&metar::SOURCE_NAME));
     }
 
     #[test]
