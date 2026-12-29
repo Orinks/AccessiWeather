@@ -45,7 +45,7 @@ fn script(data: &WeatherData, current: &str) -> String {
             sources
                 .contributing_sources
                 .iter()
-                .cloned()
+                .map(|name| aw_core::forecast_confidence::source_display_name(name))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -224,8 +224,8 @@ struct Broadcast {
     radar: RefCell<Option<Arc<AtomicBool>>>,
     active: RefCell<Option<Arc<Job>>>,
     choice: Choice,
-    voice: Slider,
-    music: Slider,
+    voice: SpinCtrl,
+    music: SpinCtrl,
 }
 
 fn status(label: StaticText, msg: &str) {
@@ -247,8 +247,8 @@ impl Broadcast {
                 .map(|n| n as usize)
                 .filter(|&i| i < VOICES.len())
                 .unwrap_or(0),
-            voice: self.voice.get_value().clamp(0, 100) as u8,
-            music: self.music.get_value().clamp(0, 100) as u8,
+            voice: self.voice.value().clamp(0, 100) as u8,
+            music: self.music.value().clamp(0, 100) as u8,
         }
     }
 
@@ -521,20 +521,19 @@ pub(super) fn show() {
     choice.set_name("English narrator");
     choice.set_selection(prefs.narrator as u32);
     s.add(&choice, 0, SizerFlag::Expand | SizerFlag::All, 5);
-    let slider = |name: &str, value: u8| {
+    let volume = |name: &str, value: u8| {
         let title = StaticText::builder(&panel).with_label(name).build();
         s.add(&title, 0, SizerFlag::Left, 5);
-        let control = Slider::builder(&panel)
-            .with_value(value.into())
-            .with_min_value(0)
-            .with_max_value(100)
+        let control = SpinCtrl::builder(&panel)
+            .with_initial_value(value.into())
+            .with_range(0, 100)
             .build();
         control.set_name(&name.replace('&', ""));
         s.add(&control, 0, SizerFlag::Expand | SizerFlag::All, 3);
         control
     };
-    let voice = slider("&Voice volume", prefs.voice);
-    let music = slider("Background &music volume (0 for speech only)", prefs.music);
+    let voice = volume("&Voice volume (0–100%)", prefs.voice);
+    let music = volume("Background &music volume (0 for speech only)", prefs.music);
     let radar_status = StaticText::builder(&panel)
         .with_label("Checking local radar.")
         .build();
@@ -562,9 +561,9 @@ pub(super) fn show() {
         music,
     });
     worker::register(id, ui.clone());
-    for slider in [voice, music] {
+    for volume in [voice, music] {
         let ui = ui.clone();
-        slider.on_slider(move |_| {
+        volume.bind_internal(EventType::SPINCTRL, move |_| {
             let prefs = ui.preferences();
             if let Some(job) = ui.active.borrow().as_ref() {
                 job.voice.store(prefs.voice, Ordering::Relaxed);
@@ -727,7 +726,23 @@ pub(super) fn show() {
     layout.add(&panel, 1, SizerFlag::Expand, 0);
     dialog.set_sizer(layout, true);
     dialog.bind_internal(EventType::CHAR_HOOK, move |e: Event| {
-        if e.get_key_code() == Some(WXK_ESCAPE) {
+        let key = e.get_key_code();
+        if e.alt_down() && !e.control_down() && !e.shift_down() {
+            match key
+                .and_then(|k| char::from_u32(k as u32))
+                .map(|c| c.to_ascii_lowercase())
+            {
+                Some('t') => transcript.set_focus(),
+                Some('n') => choice.set_focus(),
+                Some('v') => voice.set_focus(),
+                Some('m') => music.set_focus(),
+                _ => {
+                    e.skip(true);
+                    return;
+                }
+            }
+            e.skip(false);
+        } else if key == Some(WXK_ESCAPE) {
             e.skip(false);
             dialog.end_modal(ID_CLOSE);
         } else {
