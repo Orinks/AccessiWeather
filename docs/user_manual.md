@@ -1348,7 +1348,7 @@ An optional AVWX key can improve international aviation support. Leave it alone 
 
 ### Local Broadcast
 
-Select one location, let its weather load, then choose **View > Local Broadcast**. The read-only transcript gets keyboard focus. Use the arrow keys to read, or select and copy text. The report uses the weather already loaded for this location, including available source names, forecast time and a notice for saved weather. Close, refresh the main window and reopen the broadcast to update it.
+Select one location, let its weather load, then choose **View > Local Broadcast**. The read-only transcript gets keyboard focus. Use the arrow keys to read, or select and copy text. The report uses the weather already loaded for this location. It names active alerts, lists available weather sources and identifies saved reports. Current conditions follow your unit settings. Forecast and radar times use the selected location’s time zone, falling back to UTC when the zone is unavailable. Close, refresh the main window and reopen the broadcast to update it.
 
 For US locations, the app requests the Iowa Environmental Mesonet's national NEXRAD storm table and checks distances on your computer. This request does not send your location. The report lists up to four nearby cells within 60 miles, with scan ages and available motion, hail and rotation information. Times assume unchanged motion over the next hour. Coverage can be incomplete. Check official alerts even when no cells are reported. If radar fails, the forecast remains available. Reopen to retry. Radar arriving during playback will be included on the next play.
 

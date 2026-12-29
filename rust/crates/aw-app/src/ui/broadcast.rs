@@ -4,7 +4,14 @@ use super::{
     main_window::window,
 };
 use crate::{app::with_state, screen_reader::announce};
-use aw_core::model::WeatherData;
+use aw_core::{
+    display::{
+        measurement::format_forecast_temperature, time::location_zone,
+        units::resolve_temperature_unit_preference, WeatherPresenter,
+    },
+    model::WeatherData,
+    settings::AppSettings,
+};
 use local_tts_core::{catalog, kokoro::Kokoro, Language, SynthesisRequest, Synthesizer};
 use rodio::Player;
 use std::{
@@ -27,13 +34,49 @@ const VOICES: [(&str, &str); 4] = [
     ("George, UK", "bm_george"),
 ];
 
-fn script(data: &WeatherData, current: &str) -> String {
+fn script(
+    data: &WeatherData,
+    settings: &AppSettings,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
     let mut lines = vec![format!(
         "AccessiWeather. Local forecast for {}.",
         data.location.name
     )];
     if data.stale {
         lines.push("This is a saved report. Conditions may have changed.".into());
+    }
+    if let Some(alerts) = &data.alerts {
+        let mut active = alerts.active(now);
+        active.retain(|a| !a.is_nws_cancellation());
+        active.sort_by_key(|a| std::cmp::Reverse(a.severity_priority()));
+        let mut names = Vec::new();
+        for alert in active {
+            let name = [
+                alert.event.as_deref(),
+                Some(alert.title.as_str()),
+                alert.headline.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or("Weather alert");
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            let label = if data.stale {
+                "Alerts in the saved report"
+            } else {
+                "Active weather alerts"
+            };
+            lines.push(format!(
+                "{label}: {}. Check Weather Alerts for full official information.",
+                names.join(". ")
+            ));
+        }
     }
     if let Some(sources) = data
         .source_attribution
@@ -51,36 +94,50 @@ fn script(data: &WeatherData, current: &str) -> String {
         ));
     }
     if let Some(t) = data.forecast.as_ref().and_then(|f| f.generated_at) {
+        let zone = location_zone(data.location.timezone.as_deref()).unwrap_or(chrono_tz::UTC);
+        let format = if settings.time_format_12hour {
+            "%b %d at %-I:%M %p %Z"
+        } else {
+            "%b %d at %H:%M %Z"
+        };
         lines.push(format!(
-            "Forecast generated {} UTC.",
-            t.coerce_utc().format("%b %d at %H:%M")
+            "Forecast generated {}.",
+            t.coerce_utc().with_timezone(&zone).format(format)
         ));
     }
-    if data
-        .alerts
-        .as_ref()
-        .is_some_and(|a| !a.active(chrono::Utc::now()).is_empty())
-    {
-        lines.push(
-            "Weather alerts are listed. Check Weather Alerts for the full official information."
-                .into(),
-        );
+    if let Some(current) = WeatherPresenter::new(settings).present_current(
+        data.current.as_ref(),
+        &data.location,
+        data.environmental.as_ref(),
+        &data.trend_insights,
+        data.hourly_forecast.as_ref(),
+        data.alerts.as_ref(),
+    ) {
+        lines.push(format!("Current conditions: {}.", current.description));
+        for label in [
+            "Temperature",
+            "Wind",
+            "Wind gusts",
+            "Humidity",
+            "Visibility",
+            "Pressure",
+        ] {
+            if let Some(metric) = current
+                .metrics
+                .iter()
+                .find(|m| m.label == label && m.value != "N/A")
+            {
+                lines.push(format!("{label}: {}", metric.value));
+            }
+        }
     }
-    if data.current.as_ref().is_some_and(|c| c.has_data()) {
-        lines.extend(
-            current
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .take(6)
-                .map(str::to_owned),
-        );
-    }
+    let units =
+        resolve_temperature_unit_preference(&settings.temperature_unit, Some(&data.location));
     if let Some(f) = &data.forecast {
         for p in f
             .periods
             .iter()
-            .filter(|p| p.end_time.is_none_or(|t| t > chrono::Utc::now()))
+            .filter(|p| p.end_time.is_none_or(|t| t > now))
             .take(6)
         {
             if let Some(detail) = p
@@ -91,11 +148,8 @@ fn script(data: &WeatherData, current: &str) -> String {
                 .filter(|s| !s.trim().is_empty())
             {
                 lines.push(format!("{}. {}", p.name, detail.trim()));
-            } else if let Some(t) = p.temperature {
-                lines.push(format!(
-                    "{}. {:.0} degrees {}.",
-                    p.name, t, p.temperature_unit
-                ));
+            } else if let Some(temp) = format_forecast_temperature(p, units, 0) {
+                lines.push(format!("{}. {temp}.", p.name));
             }
         }
     }
@@ -325,6 +379,20 @@ impl Broadcast {
 }
 const MUSIC: &[u8] = include_bytes!("../../breaks-in-the-clouds.ogg");
 
+// Symphonia can report a zero-length first span before decoding the OGG.
+// Repeating that span directly can yield a permanently silent player.
+fn music_loop() -> Result<impl rodio::Source, String> {
+    use rodio::Source;
+    let error = "Cannot decode background music. Set music volume to zero to use speech only.";
+    let source = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)).map_err(|_| error)?;
+    let (channels, rate) = (source.channels(), source.sample_rate());
+    let samples: Vec<_> = source.collect();
+    if samples.is_empty() {
+        return Err(error.into());
+    }
+    Ok(rodio::buffer::SamplesBuffer::new(channels, rate, samples).repeat_infinite())
+}
+
 fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Result<(), String> {
     if !dir.join("model.onnx").is_file() {
         return Err("Download the English voice pack first.".into());
@@ -384,10 +452,7 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Resul
                 break;
             }
             if !music_loaded && job.music.load(Ordering::Relaxed) > 0 {
-                use rodio::Source;
-                if let Ok(source) = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)) {
-                    bed.append(source.repeat_infinite());
-                }
+                bed.append(music_loop()?);
                 music_loaded = true;
             }
             if !job.update_players(&voice, &bed, level) {
@@ -473,8 +538,7 @@ pub(super) fn show() {
     };
     let name = data.location.name.clone();
     let place = data.location.clone();
-    let presentation = aw_core::display::WeatherPresenter::new(&st.config.settings).present(data);
-    let mut forecast = script(data, &super::display::panel_texts(&presentation).current);
+    let mut forecast = script(data, &st.config.settings, chrono::Utc::now());
     let offline = st.offline;
     if offline {
         forecast.insert_str(0, "Sample weather. Not current conditions.\n\n");
@@ -771,6 +835,112 @@ pub(super) fn show() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_script(data: &WeatherData) -> String {
+        let settings = AppSettings {
+            time_format_12hour: false,
+            temperature_unit: "fahrenheit".into(),
+            ..Default::default()
+        };
+        script(data, &settings, "2026-07-04T02:00:00Z".parse().unwrap())
+    }
+
+    #[test]
+    fn review_alert_names_follow_severity_and_skip_expired() {
+        use aw_core::model::{WeatherAlert, WeatherAlerts};
+        let mut data = WeatherData::new(aw_core::Location::new("Home", 40., -90.));
+        let mut warning = WeatherAlert::new("Warning for the county", "");
+        warning.event = Some("Tornado Warning".into());
+        warning.severity = "Extreme".into();
+        let mut expired = WeatherAlert::new("Expired flood watch", "");
+        expired.expires = Some("2020-01-01T00:00:00Z".parse().unwrap());
+        data.alerts = Some(WeatherAlerts {
+            alerts: vec![WeatherAlert::new("Wind Advisory", ""), expired, warning],
+        });
+        let text = fixture_script(&data);
+        assert!(
+            text.contains("Tornado Warning")
+                && text.contains("Wind Advisory")
+                && !text.contains("Expired flood watch"),
+            "{text}"
+        );
+        assert!(text.find("Tornado Warning") < text.find("Wind Advisory"));
+    }
+
+    #[test]
+    fn review_structured_conditions_keep_wind_and_humidity_in_celsius() {
+        use aw_core::model::CurrentConditions;
+        let mut data = WeatherData::new(aw_core::Location::new("Home", 40., -90.));
+        data.current = Some(CurrentConditions {
+            temperature_f: Some(68.),
+            temperature_c: Some(20.),
+            condition: Some("Sunny".into()),
+            humidity: Some(53),
+            wind_speed_mph: Some(12.),
+            wind_speed_kph: Some(19.3),
+            dewpoint_f: Some(35.),
+            wind_chill_f: Some(58.),
+            feels_like_f: Some(58.),
+            pressure_mb: Some(1000.),
+            visibility_miles: Some(8.),
+            ..Default::default()
+        });
+        let settings = aw_core::settings::AppSettings {
+            temperature_unit: "celsius".into(),
+            round_values: true,
+            ..Default::default()
+        };
+        let text = script(&data, &settings, "2026-07-04T02:00:00Z".parse().unwrap());
+        assert!(
+            text.contains("Sunny")
+                && text.contains("20°C")
+                && !text.contains("°F")
+                && text.contains("Wind:")
+                && text.contains("Humidity: 53%"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn review_local_forecast_time_uses_location_dst() {
+        use aw_core::model::{Forecast, PyTimestamp};
+        let mut data = WeatherData::new(aw_core::Location::new("Home", 40., -90.));
+        data.location.timezone = Some("America/Chicago".into());
+        data.forecast = Some(Forecast {
+            generated_at: Some(PyTimestamp::Aware("2026-07-04T01:15:00Z".parse().unwrap())),
+            ..Default::default()
+        });
+        let text = fixture_script(&data);
+        assert!(text.contains("Jul 03 at 20:15 CDT"), "{text}");
+    }
+
+    #[test]
+    fn review_loop_plays_music_through_the_mixer() {
+        use rodio::Source;
+        let source = music_loop().unwrap();
+        let (mixer, mut output) = rodio::mixer::mixer(source.channels(), source.sample_rate());
+        let bed = Player::connect_new(&mixer);
+        let voice = Player::connect_new(&mixer);
+        let job = Job::default();
+        job.music.store(100, Ordering::Relaxed);
+        job.update_players(&voice, &bed, 0.28);
+        bed.append(source);
+        let length = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC))
+            .unwrap()
+            .count();
+        let peak =
+            |out: &mut rodio::mixer::MixerSource| out.take(96000).map(f32::abs).fold(0.0, f32::max);
+        let intro = peak(&mut output);
+        assert!(intro > 0.001, "silent music intro");
+        job.update_players(&voice, &bed, 0.085);
+        output.by_ref().take(length - 96000).for_each(drop);
+        let ducked = peak(&mut output);
+        assert!(
+            ducked > 0.0 && ducked < intro * 0.4,
+            "intro {intro}, second pass {ducked}"
+        );
+    }
+
     #[test]
     fn independent_live_levels_and_shared_pause() {
         let job = Job::default();
@@ -879,11 +1049,11 @@ mod tests {
             ],
             ..Default::default()
         });
-        let text = script(&data, "");
+        let text = fixture_script(&data);
         assert!(
             text.contains("NWS")
                 && text.contains("08:00 UTC")
-                && text.contains("60 degrees F")
+                && text.contains("60°F")
                 && !text.contains("Snow"),
             "{text}"
         );
@@ -928,7 +1098,7 @@ mod tests {
             ],
             ..Default::default()
         });
-        let t = script(&data, "");
+        let t = fixture_script(&data);
         assert!(
             t.contains("Today. Showers by noon.")
                 && t.contains("Tonight. Clear")
@@ -939,15 +1109,15 @@ mod tests {
     fn stale_snapshot_names_location_before_forecast() {
         let mut data = WeatherData::new(aw_core::Location::new("Salem", 44.9, -123.0));
         data.stale = true;
-        let report = script(&data, "unrelated current conditions");
+        let report = fixture_script(&data);
         assert!(report.contains("Salem") && report.contains("saved report"));
-        assert!(!report.contains("unrelated"));
+        assert!(!report.contains("Current conditions"));
     }
     #[test]
     fn radar_goes_before_sign_off_and_keeps_commentary() {
         let data = WeatherData::new(aw_core::Location::new("Salem", 44.9, -123.0));
         let mut report = Report {
-            forecast: script(&data, ""),
+            forecast: fixture_script(&data),
             commentary: Some("Breezy.".into()),
             ..Default::default()
         };

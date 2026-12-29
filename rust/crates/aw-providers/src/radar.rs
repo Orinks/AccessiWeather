@@ -102,17 +102,28 @@ pub fn local_report(
     let features = json["features"]
         .as_array()
         .ok_or_else(|| invalid("Missing radar features"))?;
-    if json["type"] != "FeatureCollection"
-        || (features.is_empty() && json.get("generated_at").is_none())
-        || json.get("generated_at").is_some_and(|stamp| {
-            !stamp
+    if json["type"] != "FeatureCollection" {
+        return Err(invalid("Invalid radar feed"));
+    }
+    // IEM timestamps both the table and the scans. Correct a modestly slow
+    // client clock only against that table time. Never rewind a fast clock or
+    // extend the 30-minute scan lifetime.
+    let now = match json.get("generated_at") {
+        Some(stamp) => {
+            let generated: DateTime<Utc> = stamp
                 .as_str()
                 .and_then(|s| s.parse().ok())
-                .is_some_and(|t| fresh(t, now))
-        })
-    {
-        return Err(invalid("Invalid or expired radar feed"));
-    }
+                .ok_or_else(|| invalid("Invalid radar timestamp"))?;
+            if generated < now - chrono::Duration::minutes(STALE_MINUTES)
+                || generated > now + chrono::Duration::minutes(5)
+            {
+                return Err(invalid("Expired or future radar feed"));
+            }
+            now.max(generated)
+        }
+        None if features.is_empty() => return Err(invalid("Missing radar timestamp")),
+        None => now,
+    };
     if !features.is_empty()
         && !features
             .iter()
@@ -121,9 +132,16 @@ pub fn local_report(
     {
         return Err(invalid("No usable recent scans"));
     }
-    Ok(Some(report(
+    let zone = aw_core::display::time::location_zone(location.timezone.as_deref())
+        .unwrap_or(chrono_tz::UTC);
+    let checked = now
+        .with_timezone(&zone)
+        .format("%b %d at %H:%M %Z")
+        .to_string();
+    Ok(Some(report_at(
         &cells_near(&json, location.latitude, location.longitude, now),
         now,
+        Some(&checked),
     )))
 }
 
@@ -201,7 +219,14 @@ fn cell(feature: &Value, lat: f64, lon: f64) -> Option<StormCell> {
 }
 
 pub fn report(cells: &[StormCell], now: DateTime<Utc>) -> String {
-    let source = format!("Local radar. NEXRAD via Iowa Environmental Mesonet, checked {} UTC. Check official alerts for warnings.", now.format("%b %d at %H:%M"));
+    report_at(cells, now, None)
+}
+
+fn report_at(cells: &[StormCell], now: DateTime<Utc>, checked: Option<&str>) -> String {
+    let time = checked
+        .map(|t| format!(", checked {t}"))
+        .unwrap_or_default();
+    let source = format!("Local radar. NEXRAD via Iowa Environmental Mesonet{time}. Check official alerts for warnings.");
     if cells.is_empty() {
         return format!(
             "{source} No recent storm cells reported within 60 miles. Coverage may be incomplete. \
@@ -374,6 +399,30 @@ mod tests {
     }
 
     // Place at 40N 90W; 0.29 degrees of longitude is about 15 miles here.
+    #[test]
+    fn review_slow_clock_uses_feed_time_without_reviving_old_scans() {
+        let mut place = Location::new("Home", 40., -90.).with_country("US");
+        place.timezone = Some("America/Chicago".into());
+        let check = |valid: &str, generated_at: &str| {
+            let client = crate::http::FixtureClient::new().with(
+                STORM_ATTRIBUTES_URL,
+                json!({
+                    "type":"FeatureCollection","generated_at":generated_at,
+                    "features":[feature("ILX",-90.29,40.0,json!({"valid":valid}))]
+                }),
+            );
+            local_report(&client, &place, now(), &AtomicBool::new(false))
+        };
+        let ahead = "2026-06-01T20:12:00Z";
+        let text = check(ahead, ahead).unwrap().unwrap();
+        assert!(
+            text.contains("scanned just now") && text.contains("15:12 CDT"),
+            "{text}"
+        );
+        assert!(check("2026-06-01T19:41:00Z", ahead).is_err());
+        assert!(check("2026-06-01T20:18:00Z", "2026-06-01T20:18:00Z").is_err());
+    }
+
     #[test]
     fn storm_west_moving_east_reaches_place() {
         let json = json!({"features": [feature("ILX", -90.29, 40.0, json!({}))]});
