@@ -4,6 +4,7 @@
 //! refreshed with each scan, so the words below report what the radar
 //! detected, never a warning.
 
+pub mod precipitation;
 use aw_core::model::Location;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -68,6 +69,22 @@ pub fn local_report(
     now: DateTime<Utc>,
     cancel: &AtomicBool,
 ) -> Result<Option<String>, HttpError> {
+    Ok(local_scan(http, location, now, cancel)?.map(|scan| scan.summary(location, false)))
+}
+
+#[derive(Debug, Clone)]
+pub struct Scan {
+    pub checked: DateTime<Utc>,
+    pub cells: Vec<StormCell>,
+    pub incomplete: bool,
+}
+
+pub fn local_scan(
+    http: &dyn HttpClient,
+    location: &Location,
+    now: DateTime<Utc>,
+    cancel: &AtomicBool,
+) -> Result<Option<Scan>, HttpError> {
     if !location.valid_coordinates() || !aw_core::is_us_location(location) {
         return Ok(None);
     }
@@ -132,17 +149,172 @@ pub fn local_report(
     {
         return Err(invalid("No usable recent scans"));
     }
-    let zone = aw_core::display::time::location_zone(location.timezone.as_deref())
-        .unwrap_or(chrono_tz::UTC);
-    let checked = now
-        .with_timezone(&zone)
-        .format("%b %d at %H:%M %Z")
-        .to_string();
-    Ok(Some(report_at(
-        &cells_near(&json, location.latitude, location.longitude, now),
-        now,
-        Some(&checked),
-    )))
+    let incomplete = features.iter().any(|f| {
+        cell(f, location.latitude, location.longitude)
+            .is_none_or(|c| c.distance_miles <= RADIUS_MILES && !fresh(c.scanned, now))
+    });
+    let mut cells = cells_near(&json, location.latitude, location.longitude, now);
+    // Stable sort keeps nearest first within an urgency group.
+    cells.sort_by_key(StormCell::urgency);
+    Ok(Some(Scan {
+        checked: now,
+        cells,
+        incomplete,
+    }))
+}
+
+pub fn local_time(t: DateTime<Utc>, place: &Location, twelve: bool) -> String {
+    let zone =
+        aw_core::display::time::location_zone(place.timezone.as_deref()).unwrap_or(chrono_tz::UTC);
+    t.with_timezone(&zone)
+        .format(if twelve {
+            "%B %-d at %-I:%M %p %Z"
+        } else {
+            "%B %-d at %H:%M %Z"
+        })
+        .to_string()
+}
+
+impl Scan {
+    pub fn summary(&self, place: &Location, twelve: bool) -> String {
+        let mut text = report_at(
+            &self.cells,
+            self.checked,
+            Some(&local_time(self.checked, place, twelve)),
+        );
+        if self.incomplete {
+            text.push_str(
+                " Some records were invalid or too old to use. Local coverage is uncertain.",
+            );
+        }
+        text
+    }
+}
+
+impl StormCell {
+    fn urgency(&self) -> u8 {
+        if self.tornado_signature {
+            0
+        } else if self.rotation_rank >= 7 || (1.75..=12.).contains(&self.hail_inches) {
+            1
+        } else if self.rotation_rank >= 5
+            || (0.25..=12.).contains(&self.hail_inches)
+            || self.severe_hail_percent >= 30.
+        {
+            2
+        } else {
+            3
+        }
+    }
+
+    pub fn label(&self) -> String {
+        let risk = match self.urgency() {
+            0 => "Tornado signature",
+            1 => "Strong rotation or large hail indication",
+            2 => "Rotation or hail indication",
+            _ => "Storm",
+        };
+        let motion = match (self.heading, self.speed_mph) {
+            (Some(h), Some(s)) => format!("moving {} at {s:.0} miles per hour", compass(h)),
+            (_, Some(s)) if s < 3.0 * 1.15078 => "nearly stationary".into(),
+            _ => "motion unknown".into(),
+        };
+        format!(
+            "{risk} {} {}, {} {}, {motion}",
+            self.radar,
+            self.id,
+            miles(self.distance_miles),
+            compass(self.bearing)
+        )
+    }
+
+    /// Estimate distance from the radar center of the cell to saved places
+    /// using the spherical law of cosines, without sending coordinates.
+    pub fn nearby(&self, origin: &Location, saved: &[Location]) -> String {
+        let mut places: Vec<_> = saved
+            .iter()
+            .filter(|l| {
+                l.valid_coordinates()
+                    && (l.latitude != origin.latitude || l.longitude != origin.longitude)
+            })
+            .filter_map(|l| {
+                let a = self.distance_miles / EARTH_RADIUS_MILES;
+                let b = distance(origin.latitude, origin.longitude, l.latitude, l.longitude)
+                    / EARTH_RADIUS_MILES;
+                let angle = (self.bearing
+                    - bearing(origin.latitude, origin.longitude, l.latitude, l.longitude))
+                .to_radians();
+                let d = (a.cos() * b.cos() + a.sin() * b.sin() * angle.cos())
+                    .clamp(-1., 1.)
+                    .acos()
+                    * EARTH_RADIUS_MILES;
+                (d <= 15.).then_some((d, &l.name))
+            })
+            .collect();
+        places.sort_by(|a, b| a.0.total_cmp(&b.0));
+        places
+            .iter()
+            .take(3)
+            .map(|(d, name)| {
+                format!(
+                    " At scan time the cell center was {} from the saved location {name}.",
+                    miles(*d)
+                )
+            })
+            .collect()
+    }
+
+    pub fn details(
+        &self,
+        scan: &Scan,
+        previous: Option<&Scan>,
+        place: &Location,
+        twelve: bool,
+    ) -> String {
+        let mut text = format!(
+            "{} {}. Scan from {}. {} Peak reflectivity {:.0} dBZ.",
+            self.radar,
+            self.id,
+            local_time(self.scanned, place, twelve),
+            describe(self, scan.checked),
+            self.max_dbz
+        );
+        if let (Some(h), Some(_)) = (self.heading, self.speed_mph) {
+            if (h - self.bearing).to_radians().cos() > 0. {
+                text.push_str(" Moving away from the location at scan time.");
+            } else if toward(self, h, scan.checked).is_none() {
+                text.push_str(" No reliable close pass estimate within the next hour.");
+            }
+        }
+        // Track IDs are local to a radar and reused. Compare only the same
+        // track in distinct, nearby scans, with a plausible displacement.
+        if let Some(old) = previous.and_then(|s| {
+            s.cells
+                .iter()
+                .find(|c| c.radar == self.radar && c.id == self.id)
+        }) {
+            let dt = (self.scanned - old.scanned).num_seconds();
+            if (60..=900).contains(&dt) && apart(self, old) <= 2. + dt as f64 / 30. {
+                let delta = self.max_dbz - old.max_dbz;
+                let change = if delta.abs() < 1. {
+                    "unchanged"
+                } else if delta > 0. {
+                    "higher"
+                } else {
+                    "lower"
+                };
+                text +=
+                    &format!(
+                    " Compared with this track {} minutes earlier, peak reflectivity is {change}, \
+                     previously {:.0} dBZ. Distance was {}.",
+                    dt/60,old.max_dbz,miles(old.distance_miles)
+                );
+                return text;
+            }
+        }
+        text.push_str(" No comparable previous scan for this track.");
+        text
+    }
 }
 
 fn fresh(t: DateTime<Utc>, now: DateTime<Utc>) -> bool {
@@ -165,6 +337,8 @@ pub fn cells_near(json: &Value, lat: f64, lon: f64, now: DateTime<Utc>) -> Vec<S
     cells.retain(|c| {
         seen.insert((c.radar.clone(), c.id.clone())) && c.distance_miles <= RADIUS_MILES
     });
+    // Keep the more serious signature when overlapping radars disagree.
+    cells.sort_by_key(StormCell::urgency);
     let mut kept: Vec<StormCell> = vec![];
     for c in cells {
         if !kept
@@ -241,7 +415,7 @@ fn report_at(cells: &[StormCell], now: DateTime<Utc>, checked: Option<&str>) -> 
     let mut lines = vec![format!("{source} The feed lists {count} within 60 miles.")];
     lines.extend(cells.iter().take(MAX_TOLD).map(|c| describe(c, now)));
     if cells.len() > MAX_TOLD {
-        lines.push(format!("{} more farther away.", cells.len() - MAX_TOLD));
+        lines.push(format!("{} more in Local Radar.", cells.len() - MAX_TOLD));
     }
     lines.join("\n")
 }
@@ -278,6 +452,9 @@ fn describe(c: &StormCell, now: DateTime<Utc>) -> String {
         (_, Some(speed)) if speed < 3.0 * 1.150_78 => s += " Nearly stationary.",
         _ => s += " Motion unavailable.",
     }
+    if (now - c.scanned).num_minutes() >= 15 {
+        s.push_str(" This scan is at least 15 minutes old. Motion may have changed.");
+    }
     if c.tornado_signature {
         s += " The radar shows very tight rotation, a tornado vortex signature.";
     } else if c.rotation_rank >= 7 {
@@ -306,7 +483,7 @@ fn describe(c: &StormCell, now: DateTime<Utc>) -> String {
 /// When the storm's path passes near the place, how near and how soon.
 fn toward(c: &StormCell, heading: f64, now: DateTime<Utc>) -> Option<String> {
     let speed = c.speed_mph?;
-    if c.distance_miles < 2.0 || speed < 3.0 {
+    if c.distance_miles < 2.0 || speed < 3.0 || now - c.scanned >= chrono::Duration::minutes(15) {
         return None;
     }
     let to_place = (c.bearing + 180.0) % 360.0;
@@ -384,6 +561,73 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn navigator_keeps_all_tracks_and_orders_urgent_first() {
+        let mut place = Location::new("Home", 40., -90.).with_country("US");
+        place.timezone = Some("America/Chicago".into());
+        let mut features: Vec<_> = (1..=6)
+            .map(|i| {
+                feature(
+                    "ILX",
+                    -90. - 0.1 * i as f64,
+                    40.,
+                    json!({"storm_id":format!("A{i}")}),
+                )
+            })
+            .collect();
+        features[5]["properties"]["tvs"] = json!("TVS");
+        features[3]["properties"]["meso"] = json!("8");
+        let client = crate::http::FixtureClient::new().with(
+            STORM_ATTRIBUTES_URL,
+            json!({"type":"FeatureCollection","generated_at":now(),"features":features}),
+        );
+        let scan = local_scan(&client, &place, now(), &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan.cells.len(), 6);
+        assert_eq!(scan.cells[0].id, "A6");
+        assert_eq!(scan.cells[1].id, "A4");
+        assert_eq!(scan.cells[2].id, "A1");
+        assert!(scan.cells[0].label().contains("Tornado signature"));
+        assert!(scan.summary(&place, true).contains("3:10 PM CDT"));
+        assert!(scan
+            .summary(&place, false)
+            .contains("2 more in Local Radar"));
+    }
+
+    #[test]
+    fn comparisons_require_a_distinct_plausible_scan_of_same_track() {
+        let place = Location::new("Home", 40., -90.);
+        let c = cell(&feature("ILX", -89.7, 40., json!({})), 40., -90.).unwrap();
+        let scan = Scan {
+            cells: vec![c.clone()],
+            checked: now(),
+            incomplete: false,
+        };
+        let details = |prev: &Scan| c.details(&scan, Some(prev), &place, true);
+        assert!(details(&scan).contains("Moving away"));
+        let nearby = c.nearby(
+            &place,
+            &[
+                place.clone(),
+                Location::new("Lakeside", 40., -89.69),
+                Location::new("Far", 41., -89.),
+            ],
+        );
+        assert!(nearby.contains("Lakeside") && !nearby.contains("Home") && !nearby.contains("Far"));
+        assert!(details(&scan).contains("No comparable"));
+        let mut old = scan.clone();
+        old.cells[0].scanned -= chrono::Duration::minutes(5);
+        old.cells[0].max_dbz = 36.;
+        assert!(details(&old).contains("reflectivity is higher"));
+        old.cells[0].max_dbz = 55.;
+        assert!(details(&old).contains("reflectivity is lower"));
+        old.cells[0].distance_miles += 32.;
+        assert!(details(&old).contains("No comparable"));
+        old.cells[0].distance_miles -= 32.;
+        old.cells[0].radar = "XXX".into();
+        assert!(details(&old).contains("No comparable"));
+    }
     fn now() -> DateTime<Utc> {
         "2026-06-01T20:10:00Z".parse().unwrap()
     }
