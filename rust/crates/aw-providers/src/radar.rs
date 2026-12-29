@@ -7,6 +7,7 @@
 mod places;
 pub use places::add_landmarks;
 pub mod precipitation;
+pub mod shared;
 use aw_core::model::Location;
 use chrono::{DateTime, Utc};
 use serde_json::Value;

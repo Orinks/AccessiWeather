@@ -2,6 +2,7 @@
 //! See https://www.nssl.noaa.gov/projects/mrms/operational/tables.php
 //! (209/6/0 and 209/6/1). Accept only the observed regular lat/lon, PNG-packed template.
 mod movement;
+pub mod provider;
 use super::{
     bearing, compass, distance, local_time, miles, DateTime, HttpClient, Location, Utc,
     RADIUS_MILES,
@@ -27,7 +28,20 @@ pub struct Area {
     pub peak_mm_hr: Option<f64>,
     pub rate_incomplete: bool,
     pub motion: Option<String>,
+    /// Structured form of `motion`, for the shared radar model.
+    pub track: Option<Track>,
     pub landmark: Option<String>,
+}
+
+/// Echo translation agreed by three consecutive scans.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub toward_deg: f64,
+    pub mph: f64,
+    pub scans: u8,
+    pub span_minutes: i64,
+    /// Pass or arrival and rate-change sentences, if any.
+    pub extra: Option<String>,
 }
 
 impl Area {
@@ -433,6 +447,14 @@ pub fn decode(bytes: &[u8], place: &Location, now: DateTime<Utc>) -> Result<Mosa
     {
         return Err("NOAA precipitation scan is stale or the clock is incorrect.");
     }
+    decode_pixels(scanned, &pixels, place)
+}
+
+fn decode_pixels(
+    scanned: DateTime<Utc>,
+    pixels: &[u8],
+    place: &Location,
+) -> Result<Mosaic, &'static str> {
     // Crop before grouping. Even at 55 degrees north 60 miles is <1.6 degrees.
     let (x, y) = origin(place);
     regions(scanned, |dx, dy| {

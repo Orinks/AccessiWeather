@@ -164,7 +164,8 @@ impl Tracker {
                     if (vx - px).hypot(vy - py) > speed.min(px.hypot(py)) * 0.35 {
                         continue;
                     }
-                    let mut motion = new.describe(place, scale, ((vx + px) / 2., (vy + py) / 2.));
+                    let (ex, ny) = ((vx + px) / 2., (vy + py) / 2.);
+                    let mut motion = new.describe(place, scale, (ex, ny));
                     // Compare measured peaks, without inferring a change in
                     // storm severity or the rainfall at the user's location.
                     if let (Some(before), Some(now)) = (prior.peak_mm_hr, new.peak_mm_hr) {
@@ -175,6 +176,21 @@ impl Tracker {
                             );
                         }
                     }
+                    let span = self
+                        .previous
+                        .as_ref()
+                        .map_or(0, |p| (grid.scanned - p.scanned).num_minutes());
+                    let extra = motion
+                        .split_once(". ")
+                        .map(|(_, rest)| rest.trim().to_string())
+                        .filter(|rest| !rest.is_empty());
+                    grid.areas[rows[i]].track = Some(super::Track {
+                        toward_deg: ex.atan2(ny).to_degrees().rem_euclid(360.),
+                        mph: ex.hypot(ny),
+                        scans: 3,
+                        span_minutes: span,
+                        extra,
+                    });
                     grid.areas[rows[i]].motion = Some(motion);
                 }
             }

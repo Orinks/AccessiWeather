@@ -1,0 +1,789 @@
+//! Provider-neutral radar observations shared by Local Radar and Local
+//! Broadcast. Every provider (NOAA MRMS, ECCC, EUMETNET OPERA, NEXRAD Level II)
+//! fills the same [`Report`], and the same [`describe`] turns it into words, so
+//! both views say the same thing about the same scan.
+//!
+//! Rules every provider follows:
+//! - Missing or partial coverage is reported as such, never as "no precipitation".
+//! - Precipitation type, rate and motion are optional: leave them `None`
+//!   unless the source measured or derived them for this exact scan.
+//! - Motion needs evidence from more than one scan ([`Motion::scans`] >= 2).
+//! - Radial velocity is motion toward or away from one radar, not wind.
+//! - Archived replays carry [`Freshness::Archived`] and are always named that way.
+use aw_core::model::Location;
+use chrono::{DateTime, Duration, Utc};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::http::HttpClient;
+
+pub const KM_PER_MILE: f64 = 1.609_344;
+
+/// Where the time a scan is judged against comes from. Production uses
+/// [`Clock::Live`]. A replay of an archived scan uses [`Clock::Archived`],
+/// which moves only the reference time: the same freshness limits still apply,
+/// and the result is labelled archived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clock {
+    Live,
+    Archived(DateTime<Utc>),
+}
+
+impl Clock {
+    pub fn now(self) -> DateTime<Utc> {
+        match self {
+            Clock::Live => Utc::now(),
+            Clock::Archived(at) => at,
+        }
+    }
+    pub fn is_archived(self) -> bool {
+        matches!(self, Clock::Archived(_))
+    }
+}
+
+/// Who made the numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// Measured directly by radar (reflectivity, radial velocity).
+    Observed,
+    /// Derived from radar observations by the provider (MRMS type and rate,
+    /// composite rain rate). Still an observation product, not a forecast.
+    RadarDerived,
+    /// A numerical model or nowcast. Never presented as observed.
+    ModelEstimate,
+    /// Satellite estimate (for example IMERG). Never presented as radar.
+    SatelliteEstimate,
+}
+
+impl Basis {
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Basis::Observed => "radar observation",
+            Basis::RadarDerived => "radar-derived estimate",
+            Basis::ModelEstimate => "model estimate, not an observation",
+            Basis::SatelliteEstimate => "satellite estimate, not radar",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceInfo {
+    /// Stable short id, for example `noaa-mrms`, `eccc-composite`, `opera`.
+    pub id: &'static str,
+    /// Spoken name, for example "NOAA MRMS".
+    pub name: String,
+    /// Required attribution text, shown in Local Radar details.
+    pub attribution: String,
+    /// Licence or terms, for example "US public domain" or "CC BY 4.0".
+    pub licence: String,
+    pub info_url: String,
+}
+
+/// What a provider can report at all. Fields the provider never supplies stay
+/// false so the views can say "not available from this source" instead of
+/// implying nothing was found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Capabilities {
+    pub basis: Basis,
+    pub precipitation_type: bool,
+    pub rate: bool,
+    pub reflectivity: bool,
+    /// Translation of echoes estimated from consecutive scans.
+    pub motion: bool,
+    /// Doppler motion toward or away from a radar.
+    pub radial_velocity: bool,
+    pub resolution_km: f64,
+    /// Nominal time between scans.
+    pub cadence_minutes: u32,
+    /// Older scans are refused as stale.
+    pub max_age_minutes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Coverage {
+    /// Every grid point in the search radius has valid data.
+    Full,
+    /// Some points are missing or outside the network. `covered` is the
+    /// fraction with data, 0 to 1, when known.
+    Partial { covered: Option<f64> },
+    /// No radar data for this place at all.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    Live {
+        age_minutes: i64,
+    },
+    /// Older than the source's normal cadence but still within its limit.
+    Delayed {
+        age_minutes: i64,
+    },
+    /// Replayed from an archive. Never presented as current.
+    Archived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrecipKind {
+    Rain,
+    Snow,
+    /// Mixed or freezing, when the source says so.
+    Mixed,
+    Convective,
+    /// The source flags hail. Only providers that classify hail set this.
+    HailIndication,
+    /// Echo without a type: reflectivity or rate only.
+    Precipitation,
+}
+
+impl PrecipKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            PrecipKind::Rain => "Rain",
+            PrecipKind::Snow => "Snow",
+            PrecipKind::Mixed => "Mixed precipitation",
+            PrecipKind::Convective => "Convection",
+            PrecipKind::HailIndication => "Hail indication",
+            PrecipKind::Precipitation => "Precipitation",
+        }
+    }
+}
+
+/// A rate or rate-equivalent at scan time, in millimetres per hour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub peak_mm_hr: f64,
+    /// False when part of the echo had no rate value.
+    pub complete: bool,
+    /// Liquid-equivalent for snow, if the source says so.
+    pub liquid_equivalent: bool,
+}
+
+/// Echo translation over consecutive scans. Only build this from at least two
+/// scans of the same source whose shapes agree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Motion {
+    /// Degrees clockwise from north, the direction the echo is moving toward.
+    pub toward_deg: f64,
+    pub speed_kmh: f64,
+    pub scans: u8,
+    pub span_minutes: i64,
+    /// Arrival or passage sentence the provider can justify, if any.
+    pub arrival: Option<String>,
+}
+
+/// Doppler motion relative to one radar. Not wind and not a warning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadialMotion {
+    pub radar: String,
+    /// Strongest inbound (toward the radar) speed, metres per second.
+    pub toward_radar_ms: Option<f64>,
+    /// Strongest outbound speed, metres per second.
+    pub away_from_radar_ms: Option<f64>,
+    /// Elevation angle of the sweep, degrees.
+    pub elevation_deg: f64,
+    /// Bins that passed quality checks, 0 to 1.
+    pub usable_fraction: f64,
+    /// Plain caveats, for example velocity folding not corrected.
+    pub caveats: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Echo {
+    pub kind: PrecipKind,
+    /// From the place to the nearest edge.
+    pub nearest_km: f64,
+    pub bearing_deg: f64,
+    pub farthest_km: f64,
+    /// Grid points or bins in the echo, for detail views.
+    pub points: usize,
+    pub landmark: Option<String>,
+    pub rate: Option<Rate>,
+    pub max_dbz: Option<f64>,
+    pub motion: Option<Motion>,
+    pub radial: Option<RadialMotion>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub source: SourceInfo,
+    pub capabilities: Capabilities,
+    pub scanned: DateTime<Utc>,
+    pub freshness: Freshness,
+    pub coverage: Coverage,
+    pub radius_km: f64,
+    /// Nearest first.
+    pub echoes: Vec<Echo>,
+    /// Extra sentences, for example a comparison with an earlier scan.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The provider does not cover this place.
+    OutsideCoverage,
+    /// The newest available scan is older than the provider allows.
+    Stale {
+        scanned: DateTime<Utc>,
+    },
+    /// Access needs a credential the user hasn't supplied (never a paid one
+    /// silently).
+    NeedsCredential(String),
+    Unavailable(String),
+    Invalid(String),
+    Cancelled,
+}
+
+impl Failure {
+    pub fn sentence(&self) -> String {
+        match self {
+            Failure::OutsideCoverage => "No radar coverage for this location.".into(),
+            Failure::Stale { .. } => "Radar data is out of date, so it is not used.".into(),
+            Failure::NeedsCredential(what) => format!("Radar needs {what}."),
+            Failure::Unavailable(why) | Failure::Invalid(why) => why.clone(),
+            Failure::Cancelled => "Radar check stopped.".into(),
+        }
+    }
+}
+
+/// Whether a provider is worth asking for a place, checked without network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Covered,
+    /// Near the network edge: expect partial coverage.
+    Edge,
+    Outside,
+}
+
+pub struct ScanContext<'a> {
+    pub http: &'a dyn HttpClient,
+    pub clock: Clock,
+    pub cancel: &'a AtomicBool,
+    pub cache: &'a ScanCache,
+}
+
+impl ScanContext<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    /// A binary GET through the shared cache. Cancellation is checked before
+    /// and after the request.
+    pub fn get(&self, url: &str, limit: usize) -> Result<Arc<Vec<u8>>, Failure> {
+        if self.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        let bytes = self.cache.get_or_fetch(url, || {
+            self.http
+                .get_binary(url, limit)
+                .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
+        })?;
+        if self.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        Ok(bytes)
+    }
+}
+
+pub trait RadarProvider: Send + Sync {
+    fn source(&self) -> SourceInfo;
+    fn capabilities(&self) -> Capabilities;
+    fn reach(&self, place: &Location) -> Reach;
+    fn scan(&self, ctx: &ScanContext<'_>, place: &Location) -> Result<Report, Failure>;
+}
+
+/// The first provider that covers `place`, preferring full coverage over an
+/// edge. Order in `providers` breaks ties.
+pub fn select<'a>(
+    providers: &'a [Box<dyn RadarProvider>],
+    place: &Location,
+) -> Option<&'a dyn RadarProvider> {
+    let pick = |want| {
+        providers
+            .iter()
+            .find(|p| p.reach(place) == want)
+            .map(|p| p.as_ref())
+    };
+    pick(Reach::Covered).or_else(|| pick(Reach::Edge))
+}
+
+/// Shared scan downloads, so Local Radar, Local Broadcast and several saved
+/// places reuse one grid. Bounded by entry count and total bytes; entries
+/// expire after `ttl`. A URL with a timestamp in it never changes, and a
+/// "latest" URL expires with the TTL.
+pub struct ScanCache {
+    inner: Mutex<VecDeque<Entry>>,
+    max_entries: usize,
+    max_bytes: usize,
+    ttl: Duration,
+}
+
+struct Entry {
+    url: String,
+    fetched: std::time::Instant,
+    bytes: Arc<Vec<u8>>,
+}
+
+impl Default for ScanCache {
+    fn default() -> Self {
+        Self::new(12, 24 * 1024 * 1024, Duration::minutes(2))
+    }
+}
+
+impl ScanCache {
+    pub fn new(max_entries: usize, max_bytes: usize, ttl: Duration) -> Self {
+        Self {
+            inner: Mutex::default(),
+            max_entries,
+            max_bytes,
+            ttl,
+        }
+    }
+
+    pub fn get_or_fetch(
+        &self,
+        url: &str,
+        fetch: impl FnOnce() -> Result<Vec<u8>, Failure>,
+    ) -> Result<Arc<Vec<u8>>, Failure> {
+        let ttl = self.ttl.to_std().unwrap_or_default();
+        {
+            let mut entries = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            entries.retain(|e| e.fetched.elapsed() < ttl);
+            if let Some(e) = entries.iter().find(|e| e.url == url) {
+                return Ok(e.bytes.clone());
+            }
+        }
+        let bytes = Arc::new(fetch()?);
+        let mut entries = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if bytes.len() <= self.max_bytes && !entries.iter().any(|e| e.url == url) {
+            entries.push_back(Entry {
+                url: url.into(),
+                fetched: std::time::Instant::now(),
+                bytes: bytes.clone(),
+            });
+            while entries.len() > self.max_entries
+                || entries.iter().map(|e| e.bytes.len()).sum::<usize>() > self.max_bytes
+            {
+                entries.pop_front();
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|e| e.len()).unwrap_or(0)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Units {
+    Imperial,
+    Metric,
+}
+
+impl Units {
+    pub fn for_place(place: &Location) -> Self {
+        if aw_core::is_us_location(place) {
+            Units::Imperial
+        } else {
+            Units::Metric
+        }
+    }
+    pub fn distance(self, km: f64) -> String {
+        match self {
+            Units::Imperial => match (km / KM_PER_MILE).round() as i64 {
+                0 => "less than a mile".into(),
+                1 => "about 1 mile".into(),
+                n => format!("about {n} miles"),
+            },
+            Units::Metric => match km.round() as i64 {
+                0 => "less than a kilometre".into(),
+                1 => "about 1 kilometre".into(),
+                n => format!("about {n} kilometres"),
+            },
+        }
+    }
+    pub fn speed(self, kmh: f64) -> String {
+        match self {
+            Units::Imperial => {
+                format!(
+                    "about {:.0} miles per hour",
+                    (kmh / KM_PER_MILE / 5.).round() * 5.
+                )
+            }
+            Units::Metric => format!("about {:.0} kilometres per hour", (kmh / 5.).round() * 5.),
+        }
+    }
+}
+
+pub fn compass(deg: f64) -> &'static str {
+    super::compass(deg)
+}
+
+impl Echo {
+    /// One line for a list control or a sentence in the broadcast.
+    pub fn label(&self, units: Units) -> String {
+        let kind = match (&self.rate, self.kind) {
+            (Some(rate), kind) => format!(
+                "{}, estimated peak rate {:.1} millimetres per hour{}",
+                kind.name(),
+                rate.peak_mm_hr,
+                if rate.liquid_equivalent {
+                    " liquid equivalent"
+                } else {
+                    ""
+                }
+            ),
+            (None, kind) => kind.name().into(),
+        };
+        let mut label = if self.nearest_km < 1. {
+            format!("{kind} at or near the location")
+        } else {
+            format!(
+                "{kind}, nearest edge {} {}",
+                units.distance(self.nearest_km),
+                compass(self.bearing_deg)
+            )
+        };
+        if let Some(dbz) = self.max_dbz {
+            label += &format!(", strongest return {dbz:.0} dBZ");
+        }
+        if let Some(near) = &self.landmark {
+            label += &format!(", {near}");
+        }
+        if let Some(m) = self.motion.as_ref().filter(|m| m.scans >= 2) {
+            label += &format!(
+                ". {} scans over {} minutes suggest movement toward the {} at {}",
+                m.scans,
+                m.span_minutes,
+                compass(m.toward_deg),
+                units.speed(m.speed_kmh)
+            );
+            if let Some(arrival) = &m.arrival {
+                label += ". ";
+                label += arrival.trim_end_matches('.');
+            }
+        }
+        if let Some(r) = &self.radial {
+            label += ". ";
+            label += &r.sentence();
+        }
+        label
+    }
+}
+
+impl RadialMotion {
+    pub fn sentence(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(v) = self.toward_radar_ms {
+            parts.push(format!(
+                "up to {v:.0} meters per second toward {}",
+                self.radar
+            ));
+        }
+        if let Some(v) = self.away_from_radar_ms {
+            parts.push(format!(
+                "up to {v:.0} meters per second away from {}",
+                self.radar
+            ));
+        }
+        let mut s = if parts.is_empty() {
+            format!("No usable radial velocity from {}", self.radar)
+        } else {
+            format!("Radial velocity {}", parts.join(" and "))
+        };
+        s += &format!(
+            ", {:.1} degree sweep, {:.0} percent of bins usable. Motion along the radar beam only, not total wind",
+            self.elevation_deg,
+            self.usable_fraction * 100.
+        );
+        for c in &self.caveats {
+            s += ". ";
+            s += c.trim_end_matches('.');
+        }
+        s
+    }
+}
+
+/// The shared spoken and written description. Local Radar's overview row and
+/// the Local Broadcast radar segment both use this.
+pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -> String {
+    let when = super::local_time(report.scanned, place, twelve);
+    let mut s = match report.freshness {
+        Freshness::Archived => format!(
+            "Archived {} scan from {when}, not live. ",
+            report.source.name
+        ),
+        Freshness::Live { .. } => format!("{}, {when}. ", report.source.name),
+        Freshness::Delayed { age_minutes } => format!(
+            "{}, {when}, {age_minutes} minutes old. ",
+            report.source.name
+        ),
+    };
+    if report.capabilities.basis != Basis::Observed {
+        s += &format!("This is a {}. ", report.capabilities.basis.phrase());
+    }
+    let radius = units.distance(report.radius_km);
+    let radius = radius.trim_start_matches("about ");
+    match (&report.coverage, report.echoes.is_empty()) {
+        (Coverage::None, _) => {
+            s += "No radar coverage here, so precipitation is unknown.";
+            return s;
+        }
+        (Coverage::Full, true) => {
+            s += &format!("No precipitation detected within {radius}.");
+        }
+        (Coverage::Partial { .. }, true) => {
+            s += &format!(
+                "No precipitation detected in the covered part of the area within {radius}. Coverage is incomplete, so some precipitation may be missed."
+            );
+        }
+        (coverage, false) => {
+            let n = report.echoes.len();
+            s += &format!(
+                "{n} precipitation {} within {radius}. ",
+                if n == 1 { "area" } else { "areas" }
+            );
+            let mut told: Vec<PrecipKind> = Vec::new();
+            let mut lines = Vec::new();
+            for e in &report.echoes {
+                if !told.contains(&e.kind) {
+                    told.push(e.kind);
+                    lines.push(e.label(units));
+                }
+            }
+            s += &lines.join(". ");
+            s += ".";
+            if let Coverage::Partial { covered } = coverage {
+                s += &match covered {
+                    Some(f) => format!(" Coverage is incomplete, about {:.0} percent.", f * 100.),
+                    None => " Coverage is incomplete.".into(),
+                };
+            }
+        }
+    }
+    for note in &report.notes {
+        s += " ";
+        s += note.trim();
+    }
+    s
+}
+
+/// Age of a scan against `clock`, refusing future or over-age scans. Shared
+/// by every provider so the freshness guard is the same everywhere.
+pub fn freshness(
+    scanned: DateTime<Utc>,
+    clock: Clock,
+    caps: &Capabilities,
+) -> Result<Freshness, Failure> {
+    let now = clock.now();
+    let age = (now - scanned).num_minutes();
+    if scanned > now + Duration::minutes(5) || age > i64::from(caps.max_age_minutes) {
+        return Err(Failure::Stale { scanned });
+    }
+    Ok(match clock {
+        Clock::Archived(_) => Freshness::Archived,
+        Clock::Live if age > i64::from(caps.cadence_minutes) * 3 => {
+            Freshness::Delayed { age_minutes: age }
+        }
+        Clock::Live => Freshness::Live {
+            age_minutes: age.max(0),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps() -> Capabilities {
+        Capabilities {
+            basis: Basis::RadarDerived,
+            precipitation_type: true,
+            rate: true,
+            reflectivity: false,
+            motion: true,
+            radial_velocity: false,
+            resolution_km: 1.,
+            cadence_minutes: 2,
+            max_age_minutes: 15,
+        }
+    }
+
+    fn report(coverage: Coverage, echoes: Vec<Echo>) -> Report {
+        Report {
+            source: SourceInfo {
+                id: "test",
+                name: "Test radar".into(),
+                attribution: String::new(),
+                licence: String::new(),
+                info_url: String::new(),
+            },
+            capabilities: caps(),
+            scanned: "2026-11-28T18:44:00Z".parse().unwrap(),
+            freshness: Freshness::Archived,
+            coverage,
+            radius_km: 60. * KM_PER_MILE,
+            echoes,
+            notes: vec![],
+        }
+    }
+
+    fn echo(kind: PrecipKind, km: f64) -> Echo {
+        Echo {
+            kind,
+            nearest_km: km,
+            bearing_deg: 90.,
+            farthest_km: km + 5.,
+            points: 20,
+            landmark: None,
+            rate: None,
+            max_dbz: None,
+            motion: None,
+            radial: None,
+        }
+    }
+
+    #[test]
+    fn missing_or_partial_coverage_is_never_a_clear_report() {
+        let place = Location::new("Toronto", 43.65, -79.38);
+        let none = describe(
+            &report(Coverage::None, vec![]),
+            &place,
+            Units::Metric,
+            false,
+        );
+        assert!(none.contains("No radar coverage") && !none.contains("No precipitation"));
+        let part = describe(
+            &report(Coverage::Partial { covered: None }, vec![]),
+            &place,
+            Units::Metric,
+            false,
+        );
+        assert!(part.contains("covered part") && part.contains("may be missed"));
+        let full = describe(
+            &report(Coverage::Full, vec![]),
+            &place,
+            Units::Metric,
+            false,
+        );
+        assert!(full.contains("No precipitation detected within 97 kilometres"));
+        assert!(full.starts_with("Archived Test radar scan"));
+        assert!(full.contains("radar-derived estimate"));
+    }
+
+    #[test]
+    fn motion_needs_two_scans_and_radial_is_not_wind() {
+        let place = Location::new("New York", 40.71, -74.0);
+        let mut e = echo(PrecipKind::Rain, 20.);
+        e.motion = Some(Motion {
+            toward_deg: 45.,
+            speed_kmh: 40.,
+            scans: 1,
+            span_minutes: 0,
+            arrival: None,
+        });
+        assert!(!e.label(Units::Imperial).contains("movement"));
+        e.motion.as_mut().unwrap().scans = 3;
+        e.motion.as_mut().unwrap().span_minutes = 8;
+        let label = e.label(Units::Imperial);
+        assert!(label.contains("3 scans over 8 minutes suggest movement toward the northeast at about 25 miles per hour"));
+        e.radial = Some(RadialMotion {
+            radar: "KOKX".into(),
+            toward_radar_ms: Some(18.),
+            away_from_radar_ms: None,
+            elevation_deg: 0.5,
+            usable_fraction: 0.82,
+            caveats: vec!["Velocity folding not corrected".into()],
+        });
+        let label = e.label(Units::Imperial);
+        assert!(
+            label.contains("18 meters per second toward KOKX") && label.contains("not total wind")
+        );
+        let text = describe(
+            &report(Coverage::Full, vec![e]),
+            &place,
+            Units::Imperial,
+            true,
+        );
+        assert!(text.contains("1 precipitation area within 60 miles"));
+    }
+
+    #[test]
+    fn freshness_guard_is_shared_and_archive_is_labelled() {
+        let at: DateTime<Utc> = "2026-11-28T18:44:00Z".parse().unwrap();
+        assert_eq!(
+            freshness(at, Clock::Archived(at), &caps()),
+            Ok(Freshness::Archived)
+        );
+        assert_eq!(
+            freshness(at, Clock::Archived(at + Duration::minutes(16)), &caps()),
+            Err(Failure::Stale { scanned: at })
+        );
+        assert!(freshness(at, Clock::Live, &caps()).is_err());
+        assert!(freshness(at + Duration::minutes(6), Clock::Archived(at), &caps()).is_err());
+        assert_eq!(
+            freshness(Utc::now() - Duration::minutes(9), Clock::Live, &caps()),
+            Ok(Freshness::Delayed { age_minutes: 9 })
+        );
+    }
+
+    #[test]
+    fn cache_shares_downloads_and_stays_bounded() {
+        let cache = ScanCache::new(2, 10, Duration::minutes(5));
+        let mut calls = 0;
+        for _ in 0..3 {
+            cache
+                .get_or_fetch("a", || {
+                    calls += 1;
+                    Ok(vec![1; 4])
+                })
+                .unwrap();
+        }
+        assert_eq!(calls, 1);
+        cache.get_or_fetch("b", || Ok(vec![2; 4])).unwrap();
+        cache.get_or_fetch("c", || Ok(vec![3; 4])).unwrap();
+        assert_eq!(cache.len(), 2);
+        cache.get_or_fetch("big", || Ok(vec![0; 11])).unwrap();
+        assert_eq!(cache.len(), 2);
+        assert!(cache
+            .get_or_fetch("err", || Err(Failure::Cancelled))
+            .is_err());
+    }
+
+    #[test]
+    fn selection_prefers_full_coverage() {
+        struct P(&'static str, Reach);
+        impl RadarProvider for P {
+            fn source(&self) -> SourceInfo {
+                SourceInfo {
+                    id: self.0,
+                    name: self.0.into(),
+                    attribution: String::new(),
+                    licence: String::new(),
+                    info_url: String::new(),
+                }
+            }
+            fn capabilities(&self) -> Capabilities {
+                caps()
+            }
+            fn reach(&self, _: &Location) -> Reach {
+                self.1
+            }
+            fn scan(&self, _: &ScanContext<'_>, _: &Location) -> Result<Report, Failure> {
+                Err(Failure::OutsideCoverage)
+            }
+        }
+        let place = Location::new("Windsor", 42.3, -83.0);
+        let list: Vec<Box<dyn RadarProvider>> = vec![
+            Box::new(P("edge", Reach::Edge)),
+            Box::new(P("full", Reach::Covered)),
+        ];
+        assert_eq!(select(&list, &place).unwrap().source().id, "full");
+        let none: Vec<Box<dyn RadarProvider>> = vec![Box::new(P("x", Reach::Outside))];
+        assert!(select(&none, &place).is_none());
+    }
+}
