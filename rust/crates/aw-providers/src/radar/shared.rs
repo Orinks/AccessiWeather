@@ -128,8 +128,9 @@ pub enum Freshness {
 pub enum PrecipKind {
     Rain,
     Snow,
-    /// Mixed or freezing, when the source says so.
+    /// Mixed rain and snow, when the source says so.
     Mixed,
+    FreezingRain,
     Convective,
     /// The source flags hail. Only providers that classify hail set this.
     HailIndication,
@@ -143,6 +144,7 @@ impl PrecipKind {
             PrecipKind::Rain => "Rain",
             PrecipKind::Snow => "Snow",
             PrecipKind::Mixed => "Mixed precipitation",
+            PrecipKind::FreezingRain => "Freezing rain",
             PrecipKind::Convective => "Convection",
             PrecipKind::HailIndication => "Hail indication",
             PrecipKind::Precipitation => "Precipitation",
@@ -150,14 +152,61 @@ impl PrecipKind {
     }
 }
 
-/// A rate or rate-equivalent at scan time, in millimetres per hour.
+/// What a rate measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateMeasure {
+    /// Rainfall, millimetres per hour.
+    Rainfall,
+    /// Liquid equivalent of snow or mixed precipitation, millimetres per hour.
+    LiquidEquivalent,
+    /// Snow depth, centimetres per hour.
+    SnowDepth,
+}
+
+/// Peak rate at scan time. `peak` is in mm/h, or cm/h for
+/// [`RateMeasure::SnowDepth`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rate {
-    pub peak_mm_hr: f64,
+    pub peak: f64,
+    pub measure: RateMeasure,
     /// False when part of the echo had no rate value.
     pub complete: bool,
-    /// Liquid-equivalent for snow, if the source says so.
-    pub liquid_equivalent: bool,
+}
+
+impl Rate {
+    pub fn phrase(&self) -> String {
+        match self.measure {
+            RateMeasure::Rainfall => {
+                format!("estimated peak rate {:.1} millimetres per hour", self.peak)
+            }
+            RateMeasure::LiquidEquivalent => format!(
+                "estimated peak rate {:.1} millimetres per hour liquid equivalent",
+                self.peak
+            ),
+            RateMeasure::SnowDepth => format!(
+                "estimated peak rate {:.1} centimetres of snow per hour",
+                self.peak
+            ),
+        }
+    }
+}
+
+/// An intensity class the source assigns itself. Never derived by guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intensity {
+    Light,
+    Moderate,
+    Heavy,
+}
+
+impl Intensity {
+    pub fn word(self) -> &'static str {
+        match self {
+            Intensity::Light => "Light",
+            Intensity::Moderate => "Moderate",
+            Intensity::Heavy => "Heavy",
+        }
+    }
 }
 
 /// Echo translation over consecutive scans. Only build this from at least two
@@ -200,6 +249,8 @@ pub struct Echo {
     pub points: usize,
     pub landmark: Option<String>,
     pub rate: Option<Rate>,
+    /// Source-assigned class, for example ECCC light, moderate or heavy.
+    pub intensity: Option<Intensity>,
     pub max_dbz: Option<f64>,
     pub motion: Option<Motion>,
     pub radial: Option<RadialMotion>,
@@ -426,18 +477,13 @@ pub fn compass(deg: f64) -> &'static str {
 impl Echo {
     /// One line for a list control or a sentence in the broadcast.
     pub fn label(&self, units: Units) -> String {
-        let kind = match (&self.rate, self.kind) {
-            (Some(rate), kind) => format!(
-                "{}, estimated peak rate {:.1} millimetres per hour{}",
-                kind.name(),
-                rate.peak_mm_hr,
-                if rate.liquid_equivalent {
-                    " liquid equivalent"
-                } else {
-                    ""
-                }
-            ),
-            (None, kind) => kind.name().into(),
+        let name = match self.intensity {
+            Some(i) => format!("{} {}", i.word(), self.kind.name().to_lowercase()),
+            None => self.kind.name().into(),
+        };
+        let kind = match &self.rate {
+            Some(rate) => format!("{name}, {}", rate.phrase()),
+            None => name,
         };
         let mut label = if self.nearest_km < 1. {
             format!("{kind} at or near the location")
@@ -641,6 +687,7 @@ mod tests {
             points: 20,
             landmark: None,
             rate: None,
+            intensity: None,
             max_dbz: None,
             motion: None,
             radial: None,
@@ -710,6 +757,28 @@ mod tests {
             true,
         );
         assert!(text.contains("1 precipitation area within 60 miles"));
+    }
+
+    #[test]
+    fn snow_depth_rate_and_intensity_are_worded_by_measure() {
+        let mut e = echo(PrecipKind::Snow, 10.);
+        e.intensity = Some(Intensity::Moderate);
+        e.rate = Some(Rate {
+            peak: 1.5,
+            measure: RateMeasure::SnowDepth,
+            complete: true,
+        });
+        let label = e.label(Units::Metric);
+        assert!(
+            label
+                .starts_with("Moderate snow, estimated peak rate 1.5 centimetres of snow per hour"),
+            "{label}"
+        );
+        e.kind = PrecipKind::FreezingRain;
+        e.rate = None;
+        assert!(e
+            .label(Units::Metric)
+            .starts_with("Moderate freezing rain, nearest edge"));
     }
 
     #[test]

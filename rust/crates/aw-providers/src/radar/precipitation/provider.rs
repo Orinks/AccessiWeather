@@ -4,7 +4,7 @@
 //! live feed and as the source for archived replays at an exact timestamp.
 use super::super::shared::{
     freshness, Basis, Capabilities, Clock, Coverage, Echo, Failure, Motion, PrecipKind,
-    RadarProvider, Rate, Reach, Report, ScanContext, SourceInfo, KM_PER_MILE,
+    RadarProvider, Rate, RateMeasure, Reach, Report, ScanContext, SourceInfo, KM_PER_MILE,
 };
 use super::{
     decode_pixels, field, Area, DateTime, History, Location, Mosaic, Product, Utc, LIMIT,
@@ -180,10 +180,11 @@ fn echo(a: &Area) -> Echo {
         points: a.points,
         landmark: a.landmark.clone(),
         rate: a.peak_mm_hr.map(|peak| Rate {
-            peak_mm_hr: peak,
+            peak,
+            measure: RateMeasure::Rainfall,
             complete: !a.rate_incomplete,
-            liquid_equivalent: false,
         }),
+        intensity: None,
         max_dbz: None,
         motion: a.track.as_ref().map(|t| Motion {
             toward_deg: t.toward_deg,
