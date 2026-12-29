@@ -9,10 +9,13 @@ description = "Sound playback, sound packs and community pack sharing for Access
 aw-core.workspace = true
 aw-store.workspace = true
 base64 = "0.23"
+chrono.workspace = true
 reqwest = { workspace = true, features = ["multipart"] }
+ringbuf = "0.6"
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis", "mp3", "flac", "wav"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sofar = { version = "0.4.2", default-features = false, features = ["dsp"] }
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

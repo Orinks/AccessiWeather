@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - Pick a sound card in Settings, Audio, and notification sounds, NOAA Weather Radio, and SAPI5 scheduled readings all play through it.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 - NOAA Weather Radio has an Open on Broadcastify button that opens the feed page for 123 transmitters, including ones the app can't play, like Winston-Salem.
+- On desktop, choose Tools > Weather Soundscape to hear current conditions through headphones. Listen to one saved location at a time, or rotate through them, and adjust each sound independently.
 
 ### Fixed
 - Current conditions now keep valid NWS readings when Pirate Weather fails and check nearby stations if the first lacks a temperature.

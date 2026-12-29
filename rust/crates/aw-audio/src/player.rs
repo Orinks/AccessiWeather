@@ -187,6 +187,20 @@ impl SoundPlayer {
         self.backend.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Background ambience must yield to every foreground sound. Do not
+    /// hold up the mixer if another thread is currently opening a device.
+    pub(crate) fn foreground_playing(&self) -> bool {
+        let Ok(backend) = self.backend.try_lock() else {
+            return true;
+        };
+        backend
+            .active
+            .iter()
+            .chain(backend.speech.values())
+            .chain(backend.preview.iter())
+            .any(|p| !p.empty())
+    }
+
     /// `_play_sound_file`: play without blocking at `volume` (clamped to
     /// 0.0-1.0). Silent volume is a successful no-op. Returns whether the
     /// sound started.
