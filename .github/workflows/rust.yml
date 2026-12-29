@@ -93,7 +93,16 @@ jobs:
         shell: bash
         run: |
           rustup show
-          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
+          active="$(rustup show active-toolchain | awk '{print $1}' | tr -d '\r')"
+          rustup default "$active"
+          # Swatinem/rust-cache hashes every installed rustup toolchain, so
+          # remove other preinstalled channels (e.g. runner stable) that would
+          # change the cache key when the runner image updates.
+          for tc in $(rustup toolchain list --quiet | tr -d '\r'); do
+            if [ "$tc" != "$active" ]; then
+              rustup toolchain uninstall "$tc"
+            fi
+          done
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
