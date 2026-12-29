@@ -818,6 +818,10 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Resul
 
             loop {
                 if job.stopped() {
+                    // Scope exit waits for any in-flight Kokoro call. Silence
+                    // both sinks first, especially on an urgent alert.
+                    voice.stop();
+                    bed.stop();
                     break;
                 }
                 if !music_loaded && job.music.load(Ordering::Relaxed) > 0 {
