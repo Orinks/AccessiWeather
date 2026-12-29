@@ -13,4 +13,8 @@ The second NOAA US government fixture is a separate MRMS radar precipitation rat
 
 ## Location references
 
-`crates/aw-providers/src/radar/us-places-2024.json.gz` contains 32,057 public-domain US Census Bureau [2024 Gazetteer place references](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html). The [JSON snapshot](https://github.com/3rdGen-Labs/minisplit-designer/blob/af7eacebc6f7ae3a6626c4b268bffb612aeb4927/app/src/data/us-places.json) groups the names by state or territory and rounds internal points to three decimals. Its uncompressed SHA-256 is `d3cead1416522041837f3d3d5f79427c2258d38c5af64a1454f4974c5a6baad8`. Only gzip compression was applied here. Points are approximate references and do not describe city limits.
+`crates/aw-providers/src/radar/us-places-2024.json.gz` includes all 32,333 place records from the public-domain [US Census Bureau 2024 Gazetteer](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html), including places that share a name and state. Interior points are rounded to three decimals and do not describe city limits.
+
+Download and extract the [national place file](https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/2024_Gaz_place_national.zip) or use the [archived Census text file](https://github.com/mrinaalr/CaseLinker/blob/710c9bcebf16661fab26a1e952fcc6fe49351894/data/gazetteer/2024_Gaz_place_national.txt). The generator checks the uncompressed SHA-256, `ba197a3c0cef828d47981ed7435d820d040d3199bf39a719cd9b11412c59afa6`.
+
+From `rust/`, run `cargo xtask radar-places /path/to/2024_Gaz_place_national.txt` and then `cargo test --workspace radar`. The generator removes at most one exact suffix from `NAME` when the Census legal/statistical area description (`LSAD`) calls for it. For example, `Kansas City city` (25) becomes `Kansas City`. `Carson City` (00) stays unchanged.

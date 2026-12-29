@@ -70,7 +70,7 @@ mod tests {
     use crate::radar::precipitation::Area;
     #[test]
     fn nearby_census_reference_for_edge_without_remote_geocoding() {
-        assert_eq!(PLACES.places.values().map(Vec::len).sum::<usize>(), 32057);
+        assert_eq!(PLACES.places.values().map(Vec::len).sum::<usize>(), 32_333);
         let place = Location::new("Home", 40.009, -75.133);
         let mut grid = Mosaic {
             areas: vec![Area {
@@ -84,5 +84,37 @@ mod tests {
         assert!(grid.areas[0].label().contains("Philadelphia, PA"));
         add_landmarks(&Location::new("Ocean", 30., -50.), None, Some(&mut grid));
         assert!(grid.areas[0].landmark.is_none());
+    }
+
+    #[test]
+    fn radar_labels_keep_city_when_it_belongs_to_the_name() {
+        let mut grid = Mosaic {
+            areas: vec![Area {
+                kind: "Rain",
+                ..Default::default()
+            }],
+            partial: false,
+            scanned: chrono::Utc::now(),
+        };
+        for (lat, lon, name) in [
+            (44.754, -85.603, "Traverse City, MI"),
+            (39.125, -94.550, "Kansas City, MO"),
+            (39.123, -94.742, "Kansas City, KS"),
+            (35.467, -97.514, "Oklahoma City, OK"),
+            (40.777, -111.931, "Salt Lake City, UT"),
+            (40.711, -74.065, "Jersey City, NJ"),
+            (41.656, -91.531, "Iowa City, IA"),
+            (39.153, -119.747, "Carson City, NV"),
+            (43.182, -84.845, "Carson City, MI"),
+            (41.236, -95.420, "Carson, IA"),
+            (36.205, -94.789, "Kansas, OK"),
+            // Distinct Census places with identical names in one state.
+            (33.078, -86.133, "Mount Olive, AL"),
+            (33.669, -86.875, "Mount Olive, AL"),
+        ] {
+            add_landmarks(&Location::new("Home", lat, lon), None, Some(&mut grid));
+            let label = grid.areas[0].label();
+            assert!(label.contains(name), "missing {name} in {label}");
+        }
     }
 }
