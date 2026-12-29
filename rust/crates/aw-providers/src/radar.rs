@@ -275,12 +275,11 @@ impl StormCell {
         twelve: bool,
     ) -> String {
         let mut text = format!(
-            "{} {}. Scan from {}. {} Peak reflectivity {:.0} dBZ.",
+            "{} {}. Scan from {}. {}",
             self.radar,
             self.id,
             local_time(self.scanned, place, twelve),
-            describe(self, scan.checked),
-            self.max_dbz
+            describe(self, scan.checked)
         );
         if let (Some(h), Some(_)) = (self.heading, self.speed_mph) {
             if (h - self.bearing).to_radians().cos() > 0. {
@@ -425,14 +424,8 @@ fn report_at(cells: &[StormCell], now: DateTime<Utc>, checked: Option<&str>) -> 
 }
 
 fn describe(c: &StormCell, now: DateTime<Utc>) -> String {
-    let strength = match c.max_dbz {
-        d if d >= 60.0 => "An intense",
-        d if d >= 50.0 => "A strong",
-        d if d >= 40.0 => "A moderate",
-        _ => "A light",
-    };
     let mut s = format!(
-        "{} radar, {}. {strength} storm {} {}.",
+        "{} radar, {}. A storm cell {} {}. Peak reflectivity {:.0} dBZ.",
         c.radar,
         age(c.scanned, now),
         miles(c.distance_miles),
@@ -440,7 +433,8 @@ fn describe(c: &StormCell, now: DateTime<Utc>) -> String {
             "from the selected location".to_string()
         } else {
             format!("{} of the selected location", compass(c.bearing))
-        }
+        },
+        c.max_dbz
     );
     if let Some(near) = &c.landmark {
         s += &format!(" The cell center is {near}.");
@@ -680,7 +674,7 @@ mod tests {
         let text = report(&cells_near(&json, 40.0, -90.0, now()), now());
         assert!(text.contains("scanned 5 minutes ago"), "{text}");
         assert!(
-            text.contains("A moderate storm about 15 miles west of the selected location."),
+            text.contains("A storm cell about 15 miles west of the selected location. Peak reflectivity 45 dBZ."),
             "{text}"
         );
         assert!(text.contains("Moving east at 30 miles an hour."), "{text}");
@@ -719,7 +713,7 @@ mod tests {
             "tvs": "TVS", "meso": "8", "posh": 60, "poh": 100, "max_size": 1.75,
             "max_dbz": 65, "top": 48.0}))]});
         let text = report(&cells_near(&json, 40.0, -90.0, now()), now());
-        assert!(text.contains("An intense storm"), "{text}");
+        assert!(text.contains("Peak reflectivity 65 dBZ."), "{text}");
         assert!(text.contains("tornado vortex signature"), "{text}");
         assert!(
             text.contains("60 percent chance, up to about 1.8 inches"),

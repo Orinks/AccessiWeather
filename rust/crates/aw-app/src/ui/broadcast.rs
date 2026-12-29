@@ -344,6 +344,8 @@ fn phrases(text: &str) -> Vec<String> {
 #[derive(Default)]
 struct Job {
     stop: AtomicBool,
+    playback: bool,
+    // Only an actual spoken cycle owns a fixed transcript.
     narration: bool,
     continuous: bool,
     voice: AtomicU8,
@@ -374,7 +376,7 @@ impl Job {
         old: &[(String, String)],
         current: &'a [(String, String)],
     ) -> Option<&'a str> {
-        if !self.narration {
+        if !self.playback {
             return None;
         }
         let (_, name) = current.iter().find(|item| !old.contains(item))?;
@@ -426,7 +428,7 @@ pub(super) fn weather_update(data: &WeatherData, full: bool) {
     } else {
         return;
     }
-    if ui.active.borrow().is_none() {
+    if !ui.speaking() {
         ui.rebuild();
     }
     let current = urgent(data, chrono::Utc::now());
@@ -479,6 +481,10 @@ enum Task {
 }
 
 impl Broadcast {
+    fn speaking(&self) -> bool {
+        self.active.borrow().as_ref().is_some_and(|j| j.narration)
+    }
+
     fn matches(&self, place: &aw_core::Location) -> bool {
         self.place.name == place.name
             && self.place.latitude == place.latitude
@@ -619,7 +625,7 @@ impl Broadcast {
                 ui.radar.take();
                 ui.radar_checked.set(Some(time));
                 ui.report.borrow_mut().radar = Some(radar);
-                if ui.active.borrow().as_ref().is_some_and(|j| j.narration) {
+                if ui.speaking() {
                     ui.radar_status
                         .set_label(&format!("{msg} Changes apply next play."));
                 } else {
@@ -672,12 +678,15 @@ impl Broadcast {
         }
         let prefs = self.preferences();
         let job = Arc::new(Job {
-            narration: matches!(task, Task::Playback(_)),
+            playback: matches!(task, Task::Playback(_)),
+            narration: matches!(task, Task::Playback(_)) && prefs.voice > 0,
             continuous: matches!(task, Task::Playback(true)),
             voice: AtomicU8::new(prefs.voice),
             music: AtomicU8::new(prefs.music),
             ..Default::default()
         });
+        let original =
+            matches!(task, Task::Commentary).then(|| self.report.borrow().forecast.clone());
         self.active.replace(Some(job.clone()));
         status(
             self.label,
@@ -703,10 +712,14 @@ impl Broadcast {
                     return;
                 }
                 ui.active.take();
-                ui.render();
+                ui.rebuild();
                 match result {
                     Ok((msg, summary)) => {
                         if let Some(summary) = summary {
+                            if original.as_ref() != Some(&ui.report.borrow().forecast) {
+                                status(ui.label, "Forecast changed. Earlier commentary discarded.");
+                                return;
+                            }
                             ui.report.borrow_mut().commentary = Some(summary);
                             ui.render();
                         }
@@ -1062,6 +1075,9 @@ pub(super) fn show() {
     let timer = wxdragon::timer::Timer::new(&dialog);
     let view = ui.clone();
     timer.on_tick(move |_| {
+        if !view.speaking() {
+            view.rebuild();
+        }
         if view
             .active
             .borrow()
@@ -1093,7 +1109,7 @@ pub(super) fn show() {
     let pause_ui = ui.clone();
     button("Pa&use or resume").on_click(move |_| {
         let job = pause_ui.active.borrow().clone();
-        if let Some(job) = job.filter(|j| j.narration) {
+        if let Some(job) = job.filter(|j| j.playback) {
             let paused = job.paused.fetch_xor(true, Ordering::AcqRel);
             status(label, if paused { "Resumed." } else { "Paused." });
         } else {
@@ -1103,7 +1119,7 @@ pub(super) fn show() {
     let stop_ui = ui.clone();
     button("&Stop").on_click(move |_| {
         stop_ui.stop();
-        stop_ui.render();
+        stop_ui.rebuild();
         status(label, "Stopped.");
     });
     let download_ui = ui.clone();
@@ -1251,6 +1267,7 @@ mod tests {
         let current = urgent(&data, now);
         assert_eq!(current.len(), 1);
         let job = Job {
+            playback: true,
             narration: true,
             continuous: true,
             paused: AtomicBool::new(true),
@@ -1260,6 +1277,14 @@ mod tests {
         assert!(!job.stopped());
         assert_eq!(job.interrupt(&[], &current), Some("Tornado Warning"));
         assert!(job.stopped());
+        let music = Job {
+            playback: true,
+            continuous: true,
+            ..Job::default()
+        };
+        assert!(!music.narration);
+        assert_eq!(music.interrupt(&[], &current), Some("Tornado Warning"));
+        assert!(music.stopped());
         let download = Job::default();
         assert_eq!(download.interrupt(&[], &current), None);
         assert!(!download.stopped());

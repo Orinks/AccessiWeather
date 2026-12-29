@@ -113,6 +113,94 @@ fn sample() -> Snapshot {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RowKey {
+    Overview,
+    Storm(String, String),
+    // Restore a spatial selection, without assuming a persistent track.
+    Area(&'static str, Vec<u16>),
+    Isolated(&'static str),
+}
+
+fn selection(keys: &[RowKey], previous: Option<&RowKey>) -> usize {
+    let Some(previous) = previous else { return 0 };
+    if let Some(index) = keys.iter().position(|key| key == previous) {
+        return index;
+    }
+    if let RowKey::Area(kind, old) = previous {
+        let points: std::collections::HashSet<_> = old.iter().collect();
+        // Require majority overlap in both directions. A split or merger
+        // should not silently move the user to a different detection.
+        for (index, key) in keys.iter().enumerate() {
+            if let RowKey::Area(next, cells) = key {
+                if kind == next
+                    && 2 * cells.iter().filter(|c| points.contains(*c)).count()
+                        > cells.len().max(old.len())
+                {
+                    return index;
+                }
+            }
+        }
+    }
+    0
+}
+
+struct PrecipRow {
+    key: RowKey,
+    label: String,
+    details: String,
+}
+
+fn precipitation_rows(grid: &Mosaic) -> Vec<PrecipRow> {
+    let mut rows = Vec::new();
+    let mut grouped = Vec::new();
+    for area in &grid.areas {
+        if area.points == 1 && matches!(area.kind, "Rain" | "Snow") {
+            if grouped.contains(&area.kind) {
+                continue;
+            }
+            let singles: Vec<_> = grid
+                .areas
+                .iter()
+                .filter(|a| a.kind == area.kind && a.points == 1)
+                .collect();
+            if singles.len() > 1 {
+                grouped.push(area.kind);
+                let mut label = format!(
+                    "{} isolated single points. Nearest is {}",
+                    singles.len(),
+                    area.label()
+                );
+                if let Some(rate) = singles
+                    .iter()
+                    .filter_map(|a| a.peak_mm_hr)
+                    .max_by(f64::total_cmp)
+                {
+                    label += &format!(". Highest available estimate in this group is {rate:.1} millimeters per hour");
+                }
+                let mut details = format!(
+                    "{label}. NOAA MRMS. Isolated points may be noise. No reliable motion or arrival estimate. All points by distance follow.\n"
+                );
+                for (i, a) in singles.iter().enumerate() {
+                    details += &format!("\n{}. {}.\n", i + 1, a.label());
+                }
+                rows.push(PrecipRow {
+                    key: RowKey::Isolated(area.kind),
+                    label,
+                    details,
+                });
+                continue;
+            }
+        }
+        rows.push(PrecipRow {
+            key: RowKey::Area(area.kind, area.footprint.clone()),
+            label: area.label(),
+            details: area.details(),
+        });
+    }
+    rows
+}
+
 struct Radar {
     id: u64,
     place: Location,
@@ -124,6 +212,7 @@ struct Radar {
     status: StaticText,
     pending: RefCell<Option<Arc<AtomicBool>>>,
     rows: RefCell<Vec<String>>,
+    keys: RefCell<Vec<RowKey>>,
     previous: RefCell<Option<Scan>>,
     history: RefCell<precipitation::History>,
     saved: Vec<Location>,
@@ -229,6 +318,7 @@ impl Radar {
         };
         let mut labels = vec!["Radar overview".to_owned()];
         let mut rows = vec![String::new()];
+        let mut keys = vec![RowKey::Overview];
         let mut overview = String::new();
         let now = Utc::now();
         let prefix = if self.offline {
@@ -241,6 +331,7 @@ impl Radar {
                 overview += &scan.summary(&self.place, self.twelve);
                 let old = self.previous.borrow();
                 for c in &scan.cells {
+                    keys.push(RowKey::Storm(c.radar.clone(), c.id.clone()));
                     labels.push(c.label());
                     let checked = radar::local_time(scan.checked, &self.place, self.twelve);
                     let detail = c.details(
@@ -270,12 +361,13 @@ impl Radar {
                 if !self.offline {
                     overview += &self.history.borrow_mut().record(grid);
                 }
-                for area in &grid.areas {
-                    labels.push(area.label());
+                for item in precipitation_rows(grid) {
+                    keys.push(item.key);
+                    labels.push(item.label);
                     rows.push(format!(
                         "{prefix}Scan from {}. {}{}",
                         radar::local_time(grid.scanned, &self.place, self.twelve),
-                        area.details(),
+                        item.details,
                         if grid.partial {
                             " Coverage is incomplete."
                         } else {
@@ -292,7 +384,7 @@ impl Radar {
             Check official Weather Alerts. Use arrows, Home or End to choose a detection, \
             Enter for details, F5 to refresh."
         );
-        let summary = format!(
+        let mut summary = format!(
             "{prefix}{} radar items. {}",
             rows.len() - 1,
             if labels.len() == 1 {
@@ -301,10 +393,16 @@ impl Radar {
                 "Arrows to explore. Enter for details."
             }
         );
+        let old = self.keys.replace(keys);
+        let previous = self.list.get_selection().and_then(|i| old.get(i as usize));
+        let selected = selection(&self.keys.borrow(), previous);
+        if selected == 0 && previous.is_some_and(|key| key != &RowKey::Overview) {
+            summary += " Previous selection unavailable. Showing overview.";
+        }
         self.rows.replace(rows);
         self.list
             .set_items(&labels.iter().map(String::as_str).collect::<Vec<_>>());
-        self.list.set_selection(0, true);
+        self.list.set_selection(selected as u32, true);
         self.select();
         self.status.set_label(&summary);
         announce(&summary);
@@ -414,6 +512,7 @@ pub(super) fn show() {
         status,
         pending: Default::default(),
         rows: Default::default(),
+        keys: Default::default(),
         previous: Default::default(),
         history: Default::default(),
         saved,
@@ -521,6 +620,58 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_restores_tracks_and_overlapping_areas_only() {
+        let keys = [
+            RowKey::Overview,
+            RowKey::Storm("KX".into(), "A1".into()),
+            RowKey::Area("Snow", vec![3, 4, 5]),
+        ];
+        assert_eq!(selection(&keys, Some(&keys[1])), 1);
+        assert_eq!(
+            selection(&keys, Some(&RowKey::Storm("KY".into(), "A1".into()))),
+            0
+        );
+        assert_eq!(
+            selection(&keys, Some(&RowKey::Area("Snow", vec![2, 3, 4]))),
+            2
+        );
+        assert_eq!(
+            selection(&keys, Some(&RowKey::Area("Snow", vec![1, 2, 3]))),
+            0
+        );
+        assert_eq!(
+            selection(&keys, Some(&RowKey::Area("Rain", vec![3, 4, 5]))),
+            0
+        );
+    }
+
+    #[test]
+    fn single_pixel_group_keeps_every_rate_and_hail_stays_separate() {
+        let mut grid = sample().precipitation.unwrap();
+        let single = |kind, rate| precipitation::Area {
+            kind,
+            peak_mm_hr: rate,
+            points: 1,
+            ..Default::default()
+        };
+        grid.areas = vec![
+            single("Rain", Some(1.)),
+            single("Rain", Some(42.)),
+            single("Hail indication", None),
+            single("Hail indication", None),
+            single("Snow", None),
+        ];
+        let rows = precipitation_rows(&grid);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].key, RowKey::Isolated("Rain"));
+        assert!(rows[0].details.contains("1.0 millimeters"));
+        assert!(rows[0].details.contains("42.0 millimeters"));
+        assert!(rows[0].label.contains("42.0 millimeters"));
+        assert!(rows[1].label.contains("Hail") && rows[2].label.contains("Hail"));
+        assert!(rows[3].label.contains("Snow"));
+    }
+
     #[test]
     fn zero_tracked_storms_preserves_ordinary_rain_and_snow() {
         let mut snapshot = sample();
