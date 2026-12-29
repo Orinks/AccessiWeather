@@ -54,8 +54,9 @@ The [KEMAR data and provenance](hrtf/README.md) are unchanged from that
 revision. The data are credited to Bill Gardner and Keith Martin, MIT Media
 Lab, 1994, with SOFA conversion credited to Piotr Majdak and the SOFA
 conventions project. The [Hearken MIT license](hrtf/HEARKEN-LICENSE-MIT),
-[sofar MIT license](hrtf/SOFAR-LICENSE-MIT) and [notices](hrtf/SOFAR-NOTICE)
-are bundled and available from **Audio credits**.
+[sofar MIT license](hrtf/SOFAR-LICENSE-MIT), [notices](hrtf/SOFAR-NOTICE),
+and the BSD 3-Clause licenses of [libmysofa](hrtf/LIBMYSOFA-LICENSE-BSD-3) and
+[kdtree](hrtf/KDTREE-LICENSE-BSD-3) are bundled and available from **Audio credits**.
 
 ## Reproduce the audition
 

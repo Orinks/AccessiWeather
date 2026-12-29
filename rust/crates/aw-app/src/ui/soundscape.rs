@@ -256,6 +256,42 @@ impl Mixer {
     }
 }
 
+/// Give a control a name that screen readers announce on every desktop.
+/// wxWidgets sets it on Windows and macOS and does nothing on GTK, where the
+/// control's ATK object is named directly.
+fn accessible_name(control: &impl WxWidget, name: &str) {
+    control.set_accessibility_label(name);
+    #[cfg(target_os = "linux")]
+    gtk_accessible_name(control.get_handle(), name);
+}
+
+#[cfg(target_os = "linux")]
+fn gtk_accessible_name(widget: *mut std::ffi::c_void, name: &str) {
+    use std::ffi::{c_char, c_void, CString};
+    #[link(name = "gtk-3")]
+    unsafe extern "C" {
+        fn gtk_widget_get_accessible(widget: *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "atk-1.0")]
+    unsafe extern "C" {
+        fn atk_object_set_name(accessible: *mut c_void, name: *const c_char);
+    }
+    let Ok(name) = CString::new(name) else {
+        return;
+    };
+    if widget.is_null() {
+        return;
+    }
+    // SAFETY: wxGTK returns the control's live GtkWidget, and GTK owns the
+    // returned AtkObject. ATK copies the name.
+    unsafe {
+        let accessible = gtk_widget_get_accessible(widget);
+        if !accessible.is_null() {
+            atk_object_set_name(accessible, name.as_ptr());
+        }
+    }
+}
+
 fn credits(parent: &Dialog) {
     let dialog = Dialog::builder(parent, "Weather Soundscape audio credits")
         .with_style(DialogStyle::DefaultDialogStyle | DialogStyle::ResizeBorder)
@@ -347,7 +383,7 @@ pub(super) fn show() {
     sizer.add(&label("With headphones, north is ahead and east is on your right.\nThese sounds illustrate current weather. Use Weather Alerts for warnings."), 0, wide, 8);
     sizer.add(&label("Soundscape &location"), 0, wide, 8);
     let location = Choice::builder(&dialog).with_choices(names).build();
-    location.set_accessibility_label("Soundscape location");
+    accessible_name(&location, "Soundscape location");
     location.set_selection(selection as u32);
     location.enable(all);
     sizer.add(&location, 0, wide, 8);
@@ -374,8 +410,8 @@ pub(super) fn show() {
     );
     sizer.add(&status, 1, wide, 8);
     sizer.add(&label("Volume in percent. Zero mutes a layer."), 0, wide, 8);
-    // GTK exposes the label relationship through the mnemonic on an
-    // adjacent StaticText. Windows and macOS also accept explicit names.
+    // Windows and macOS take explicit names. GTK gets them through ATK
+    // because an adjacent StaticText isn't linked to the control there.
     let labels = [
         "&Master",
         "&Day ambience",
@@ -403,7 +439,7 @@ pub(super) fn show() {
             .with_range(0, 100)
             .with_initial_value(i32::from(initial))
             .build();
-        control.set_accessibility_label(&format!("{name} volume, percent"));
+        accessible_name(&control, &format!("{name} volume, percent"));
         control.set_tooltip(&format!("{name} volume, 0 to 100 percent"));
         grid.add(&control, 0, SizerFlag::Expand, 0);
         control

@@ -25,6 +25,10 @@ pub const CREDITS: &str = concat!(
     include_str!("hrtf/SOFAR-LICENSE-MIT"),
     "\n",
     include_str!("hrtf/SOFAR-NOTICE"),
+    "\nlibmysofa, from which sofar is derived\n",
+    include_str!("hrtf/LIBMYSOFA-LICENSE-BSD-3"),
+    "\nkdtree, used by libmysofa\n",
+    include_str!("hrtf/KDTREE-LICENSE-BSD-3"),
 );
 
 /// Only levels persist. Never store a playing flag or infer consent from
@@ -179,6 +183,17 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credits_reproduce_the_bsd_notices_for_libmysofa_and_kdtree() {
+        for notice in [
+            "Copyright (c) 2016-2017, Symonics GmbH, Christian Hoene",
+            "Copyright (C) 2007-2011 John Tsiombikas",
+            "Redistributions in binary form must reproduce the above copyright",
+        ] {
+            assert!(CREDITS.contains(notice), "{notice}");
+        }
+    }
 
     #[test]
     fn mixed_output_crossfades_and_respects_initial_and_live_mutes() {
