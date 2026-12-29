@@ -126,6 +126,12 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
+      # One build of every target, tests and the app binary together, so the
+      # test run, clippy --no-deps, xtask and the self-check below reuse it. A
+      # separate `cargo run` resolved features differently (dev-dependencies
+      # turn on aw-core/golden) and recompiled every workspace crate.
+      - name: Build
+        run: cargo build --workspace --all-targets
       - name: Check CHANGELOG entry
         # Skipped when a PR carries the `skip-changelog` label.
         if: runner.os == 'Linux' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
@@ -144,13 +150,6 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-
-      # One build of every target, tests and the app binary together, so the
-      # test run, clippy --no-deps and the self-check below reuse it. A separate
-      # `cargo run` resolved features differently (dev-dependencies turn on
-      # aw-core/golden) and recompiled every workspace crate.
-      - name: Build
-        run: cargo build --workspace --all-targets
       # Run Clippy after Build with --no-deps so dependencies (including
       # wxdragon-sys and prism-sys) are not compiled a second time. Linux and
       # Windows cover Unix and Windows cfg paths; macOS skips duplicate linting.
