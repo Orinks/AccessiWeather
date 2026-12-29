@@ -91,6 +91,17 @@ jobs:
           # uploading their own.
           save-if: ${{ github.ref == 'refs/heads/dev' }}
 
+      # ort-sys 2.0.0-rc.10 walks up three levels from OUT_DIR to stage
+      # DirectML.dll. Cargo 1.100+ puts that under debug/build instead
+      # of debug. Provide its two staging subdirectories before Clippy.
+      - name: Prepare Windows ONNX Runtime paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $build = Join-Path $PWD 'target/debug/build'
+          New-Item -ItemType Directory -Force -Path "$build/examples", "$build/deps" | Out-Null
+          $build | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |

@@ -69,6 +69,14 @@ pub fn run(artifacts: &[Artifact]) -> Result<()> {
     }
     eprintln!("AccessiWeather {VERSION} packaging: {artifacts:?}");
 
+    if os == "windows" {
+        // ort-sys rc.10 stages DirectML three levels above OUT_DIR. On
+        // Cargo 1.100+ this is release/build, not the profile root.
+        let build = target_dir()?.join("release/build");
+        fs::create_dir_all(build.join("examples"))?;
+        fs::create_dir_all(build.join("deps"))?;
+    }
+
     run_checked(
         Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .args(["build", "--release", "-p", "accessiweather"])
@@ -229,11 +237,44 @@ fn readme(dest: &Path) -> Result<()> {
 
 // Windows ---------------------------------------------------------------------
 
+fn copy_windows_onnx_dlls(release: &Path, stage: &Path) -> Result<()> {
+    for name in ["DirectML.dll", "onnxruntime.dll"] {
+        for source in [release.join("build").join(name), release.join(name)] {
+            if source.is_file() {
+                fs::copy(source, stage.join(name))?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn windows_onnx_dlls_support_both_cargo_layouts() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let release = temp.path().join("release");
+    let stage = temp.path().join("stage");
+    fs::create_dir_all(release.join("build"))?;
+    fs::create_dir(&stage)?;
+    fs::write(release.join("build/DirectML.dll"), "current")?;
+    fs::write(release.join("DirectML.dll"), "old")?;
+    fs::write(release.join("onnxruntime.dll"), "legacy")?;
+    fs::write(release.join("build/other.dll"), "unrelated")?;
+    copy_windows_onnx_dlls(&release, &stage)?;
+    assert_eq!(fs::read_to_string(stage.join("DirectML.dll"))?, "current");
+    assert_eq!(fs::read_to_string(stage.join("onnxruntime.dll"))?, "legacy");
+    assert!(!stage.join("other.dll").exists());
+    Ok(())
+}
+
 /// `dist/AccessiWeather_dir`: the installer's payload.
 fn stage_windows(dist: &Path) -> Result<PathBuf> {
     let stage = dist.join("AccessiWeather_dir");
     fresh_dir(&stage)?;
-    fs::copy(release_binary()?, stage.join("AccessiWeather.exe"))?;
+    let binary = release_binary()?;
+    fs::copy(&binary, stage.join("AccessiWeather.exe"))?;
+    let release = binary.parent().expect("release binary has a directory");
+    copy_windows_onnx_dlls(release, &stage)?;
     let system32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()))
         .join("System32");
     for dll in VC_RUNTIME {
