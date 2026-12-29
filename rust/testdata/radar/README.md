@@ -1,0 +1,20 @@
+# Surface precipitation test data
+
+The compressed GRIB2 file is a US government NOAA/NSSL MRMS CONUS surface precipitation type grid from 2026-11-28 18:44 UTC. It is public NOAA data, used only in tests.
+
+- [NOAA open data registry](https://registry.opendata.aws/noaa-mrms-pds/)
+- [NOAA product and flag tables](https://www.nssl.noaa.gov/projects/mrms/operational/tables.php)
+- [Archived copy used for the fixture](https://github.com/bgage72590/Skyline/blob/9054190f3d68f1987d841870b4a9e860a0562b33/Tests/SkylineCoreTests/Fixtures/PrecipType/MRMS_PrecipFlag_00.00_20261128-184400.grib2.gz)
+- SHA-256 `5d3f7e2ce58f4c151f694cddd3b0e5af3718c4753487b4f9777445710fced4ec`
+
+The Wyoming and Michigan pixel centers used in the test were checked independently against the unpacked grayscale field. Pixel values 6 and 4 correspond to snow and warm stratiform rain after applying the reference value of -3.
+
+The second NOAA US government fixture is a separate MRMS radar precipitation rate grid at 2025-06-01 00:58 UTC. It was [archived here](https://github.com/Ryuma-sudo/precipitation-nowcasting/blob/6bd4acb296fdb67d65e971f9486750d67f01d4e7/data/raw-data/MRMS_PrecipRate_00.00_20250601-005800.grib2.gz), SHA-256 `4b9a28b258bf665ec2d7a8114745a1933c50068759ee9ac56a49d0ff6658ccc8`. The native 16-bit grayscale sample at zero-based column 2389, row 1674 is 300. The reference value -30 and decimal scale 1 give 27.0 millimeters per hour. This scan is intentionally from a different date to check timestamp mismatch handling. The positive pairing test supplies a synthetic rain classification with the rate grid's timestamp.
+
+## Location references
+
+`crates/aw-providers/src/radar/us-places-2024.json.gz` includes all 32,333 place records from the public-domain [US Census Bureau 2024 Gazetteer](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html), including places that share a name and state. Interior points are rounded to three decimals and do not describe city limits.
+
+Download and extract the [national place file](https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/2024_Gaz_place_national.zip) or use the [archived Census text file](https://github.com/mrinaalr/CaseLinker/blob/710c9bcebf16661fab26a1e952fcc6fe49351894/data/gazetteer/2024_Gaz_place_national.txt). The generator checks the uncompressed SHA-256, `ba197a3c0cef828d47981ed7435d820d040d3199bf39a719cd9b11412c59afa6`.
+
+From `rust/`, run `cargo xtask radar-places /path/to/2024_Gaz_place_national.txt` and then `cargo test --workspace radar`. The generator removes at most one exact suffix from `NAME` when the Census legal/statistical area description (`LSAD`) calls for it. For example, `Kansas City city` (25) becomes `Kansas City`. `Carson City` (00) stays unchanged.

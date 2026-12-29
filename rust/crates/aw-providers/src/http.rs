@@ -144,6 +144,11 @@ pub trait HttpClient: Send + Sync {
         self.get_json(url)
     }
 
+    /// Bounded binary GET for radar products. Fixtures never use the network.
+    fn get_binary(&self, url: &str, _limit: usize) -> Result<Vec<u8>, HttpError> {
+        Err(HttpError::MissingFixture(url.into()))
+    }
+
     /// GET a plain-text body (IEM AFOS text products).
     fn get_text(&self, url: &str) -> Result<String, HttpError> {
         let resp = self.send(&HttpRequest::new(url))?;
@@ -307,6 +312,39 @@ impl HttpClient for ReqwestClient {
                 url: url.to_string(),
                 message: e.to_string(),
             })
+    }
+
+    fn get_binary(&self, url: &str, limit: usize) -> Result<Vec<u8>, HttpError> {
+        use std::io::Read;
+        let response = self
+            .inner
+            .get(url)
+            .send()
+            .map_err(|e| HttpError::Transport {
+                url: url.into(),
+                message: e.without_url().to_string(),
+            })?;
+        if !response.status().is_success() {
+            return Err(HttpError::Status {
+                url: url.into(),
+                status: response.status().as_u16(),
+            });
+        }
+        let mut data = Vec::new();
+        response
+            .take((limit as u64).saturating_add(1))
+            .read_to_end(&mut data)
+            .map_err(|e| HttpError::Transport {
+                url: url.into(),
+                message: e.to_string(),
+            })?;
+        if data.len() > limit {
+            return Err(HttpError::Transport {
+                url: url.into(),
+                message: "Response exceeds size limit".into(),
+            });
+        }
+        Ok(data)
     }
 
     fn get_text(&self, url: &str) -> Result<String, HttpError> {

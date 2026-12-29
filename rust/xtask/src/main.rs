@@ -5,6 +5,7 @@ mod changelog;
 mod icons;
 mod package;
 mod pages;
+mod radar_places;
 mod streams;
 mod transmitters;
 
@@ -49,6 +50,8 @@ enum Cmd {
     /// Regenerate the bundled NOAA Weather Radio transmitter table from
     /// weather.gov (`crates/aw-radio/data/nwr_transmitters.json`).
     NwrTransmitters,
+    /// Rebuild radar landmarks from the unzipped 2024 Census places Gazetteer.
+    RadarPlaces { gazetteer: PathBuf },
 }
 
 fn main() -> ExitCode {
@@ -65,6 +68,7 @@ fn main() -> ExitCode {
         Cmd::Pages => pages::build().map(|()| 0),
         Cmd::CheckStreams(args) => streams::run(&args),
         Cmd::NwrTransmitters => transmitters::run().map(|()| 0),
+        Cmd::RadarPlaces { gazetteer } => radar_places::run(&gazetteer).map(|()| 0),
     };
     match result {
         Ok(code) => ExitCode::from(code),

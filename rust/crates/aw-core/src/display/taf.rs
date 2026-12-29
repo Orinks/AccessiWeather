@@ -157,7 +157,10 @@ fn parse_fraction(text: &str) -> Option<f64> {
         return None;
     }
     let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
-    (d != 0.0).then(|| n / d)
+    if d == 0.0 {
+        return None;
+    }
+    Some(n / d)
 }
 
 fn parse_float(text: &str) -> Option<f64> {
@@ -726,6 +729,14 @@ pub fn decode_taf_text(raw_taf: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visibility_fraction_rejects_zero_denominators() {
+        assert_eq!(parse_fraction("1/0"), None);
+        assert_eq!(parse_fraction("0/00"), None);
+        assert_eq!(parse_fraction("0/2"), Some(0.0));
+        assert_eq!(parse_fraction("1/2"), Some(0.5));
+    }
 
     #[test]
     fn decodes_a_full_taf() {

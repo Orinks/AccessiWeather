@@ -563,6 +563,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             location_name,
             play_refresh_sound,
         } => {
+            super::broadcast::weather_update(weather_data, true);
             tracing::debug!("Weather shown for {location_name}");
             invalidate_cached_discussion(&app.products, weather_data);
             let products = CachedTextProducts::peek(&app.products, app.location.as_ref());
@@ -579,6 +580,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             });
         }
         WeatherUpdate::EventPoll { weather_data } => {
+            super::broadcast::weather_update(weather_data, false);
             invalidate_cached_discussion(&app.products, weather_data);
             with_notifications(&app, |n| {
                 n.event_poll(
