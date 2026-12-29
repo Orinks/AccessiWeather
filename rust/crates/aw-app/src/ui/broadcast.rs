@@ -610,7 +610,7 @@ impl Broadcast {
                 let snapshot = super::local_radar::load(&*http, &place, &cancel);
                 (cancel, snapshot)
             },
-            move |ui, (cancel, snapshot)| {
+            move |ui, (cancel, mut snapshot)| {
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }

@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Choose View > Local Broadcast on desktop to read a local forecast or play it with optional offline English voices. Play a selected passage or repeat the forecast continuously with updated weather and radar. Adjust voice and music separately. New urgent warnings interrupt playback.
-- Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, check rain and snow areas and compare recent NOAA precipitation scans.
+- Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, explore rain and snow near named communities, check estimated rainfall rates and compare NOAA scans for possible movement and timing.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.
 - In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.

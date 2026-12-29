@@ -4,6 +4,8 @@
 //! refreshed with each scan, so the words below report what the radar
 //! detected, never a warning.
 
+mod places;
+pub use places::add_landmarks;
 pub mod precipitation;
 use aw_core::model::Location;
 use chrono::{DateTime, Utc};
@@ -44,6 +46,7 @@ const COMPASS: [&str; 16] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct StormCell {
     pub radar: String,
+    pub landmark: Option<String>,
     pub id: String,
     pub distance_miles: f64,
     /// From the place to the storm, degrees clockwise from north.
@@ -370,6 +373,7 @@ fn cell(feature: &Value, lat: f64, lon: f64) -> Option<StormCell> {
     };
     Some(StormCell {
         radar: code("nexrad")?,
+        landmark: None,
         id: code("storm_id")?,
         distance_miles: distance(lat, lon, slat, slon),
         bearing: bearing(lat, lon, slat, slon),
@@ -438,6 +442,9 @@ fn describe(c: &StormCell, now: DateTime<Utc>) -> String {
             format!("{} of the selected location", compass(c.bearing))
         }
     );
+    if let Some(near) = &c.landmark {
+        s += &format!(" The cell center is {near}.");
+    }
     match (c.heading, c.speed_mph) {
         (Some(h), Some(speed)) => {
             s += &format!(
