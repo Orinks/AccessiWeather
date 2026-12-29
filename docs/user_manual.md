@@ -119,7 +119,7 @@ To refresh the selected location immediately:
 
 ### Listen to the weather
 
-1. Select a saved location and choose **Tools > Weather Soundscape**. With **All Locations** selected, use the **Soundscape location** list to choose one place.
+1. Select a saved location and choose **Tools > Weather Soundscape**. With **All Locations** selected, use the **Soundscape location** list to choose one place. To hear each saved place in turn, check **Rotate through saved locations** before choosing **Play**. Each place plays for a minute, one at a time, and the new place is announced. A place without fresh conditions is skipped. Paused time doesn't count toward a turn.
 2. Choose **Play**. With headphones, imagine facing north. A west wind comes from the left and an east wind from the right. The **Status** field lists the active sounds.
 3. Tab to **Master** or an individual volume. Type a number from 0 to 100 and press Tab, or use the arrow keys. Zero mutes that sound. AccessiWeather remembers your levels and starts each session silent.
 4. Choose **Stop** to stay in the mixer. **Close** and Escape stop playback and close the mixer. To listen while using the main window, choose **Keep playing in background**. Return to the mixer or choose **Tools > Stop Weather Soundscape** to stop.

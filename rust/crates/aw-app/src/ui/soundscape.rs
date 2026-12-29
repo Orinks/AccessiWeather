@@ -2,6 +2,7 @@
 //! outlive the mixer. No playback state is saved to disk.
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use aw_audio::soundscape::{Levels, Playback, Scene, Status, CREDITS};
 use aw_core::{settings::AppConfig, Location};
@@ -22,7 +23,12 @@ struct Session {
     levels: Levels,
     scene: Scene,
     status: Status,
+    /// With All Locations, the time the next saved place takes over.
+    rotate_at: Option<Instant>,
 }
+
+/// How long each place plays when rotating through All Locations.
+const ROTATE_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 struct Mixer {
@@ -30,6 +36,7 @@ struct Mixer {
     play: Button,
     stop: Button,
     background: Button,
+    rotate: CheckBox,
     volumes: [SpinCtrl; 8],
     status: TextCtrl,
 }
@@ -78,6 +85,59 @@ fn current_scene(location: &Location) -> Option<Scene> {
     let state = with_state()?;
     let (fetched, current) = state.borrow().client.current_snapshot(location)?;
     Scene::from_current(&current, fetched, Utc::now())
+}
+
+/// The next saved place after `current`, in display order, with fresh
+/// supported conditions. Places without them are skipped, never guessed.
+fn next_in_rotation<'a>(
+    places: &'a [Location],
+    current: &Location,
+    fresh: impl Fn(&Location) -> Option<Scene>,
+) -> Option<(&'a Location, Scene)> {
+    let start = places
+        .iter()
+        .position(|l| l.name == current.name)
+        .map_or(0, |i| i + 1);
+    (0..places.len())
+        .map(|k| &places[(start + k) % places.len()])
+        .filter(|l| l.name != current.name)
+        .find_map(|l| fresh(l).map(|scene| (l, scene)))
+}
+
+/// Move the session to the next fresh place. Returns false when no other
+/// place has fresh supported conditions.
+fn rotate() -> bool {
+    let Some(current) = SESSION.with_borrow(|s| s.as_ref().map(|s| s.location.clone())) else {
+        return false;
+    };
+    let places = mw::ordered_saved_locations();
+    let Some((next, scene)) = next_in_rotation(&places, &current, current_scene) else {
+        return false;
+    };
+    let next = next.clone();
+    let pause = suspended();
+    let message = SESSION.with_borrow_mut(|slot| {
+        let s = slot.as_mut()?;
+        s.audio.update(scene, s.levels, pause);
+        s.location = next.clone();
+        s.scene = scene;
+        s.status = s.audio.status();
+        s.rotate_at = Some(Instant::now() + ROTATE_EVERY);
+        Some(format!(
+            "Now playing {} — {}.",
+            next.name,
+            scene.description()
+        ))
+    });
+    if let Some(mixer) = MIXER.get() {
+        if let Some(i) = places.iter().position(|l| l.name == next.name) {
+            mixer.location.set_selection(i as u32);
+        }
+    }
+    if let Some(message) = message {
+        display(&message, true);
+    }
+    true
 }
 
 fn still_selected(location: &Location, all: bool) -> bool {
@@ -160,11 +220,35 @@ fn tick() {
         stop("Weather Soundscape stopped after the location changed.");
         return;
     }
+    let pause = suspended();
+    let rotating = SESSION.with_borrow(|s| s.as_ref().and_then(|s| s.rotate_at));
     let Some(scene) = current_scene(&location) else {
-        stop(&format!("Weather Soundscape stopped. {UNAVAILABLE}"));
+        // A stale place hands over to the next fresh one instead of
+        // continuing on old conditions.
+        if rotating.is_none() || !rotate() {
+            stop(&format!("Weather Soundscape stopped. {UNAVAILABLE}"));
+        }
         return;
     };
-    let pause = suspended();
+    if let Some(due) = rotating {
+        if pause {
+            // Paused time doesn't count toward a place's turn.
+            SESSION.with_borrow_mut(|slot| {
+                if let Some(s) = slot.as_mut() {
+                    s.rotate_at = Some(due.max(Instant::now() + Duration::from_secs(5)));
+                }
+            });
+        } else if Instant::now() >= due && rotate() {
+            return;
+        } else if Instant::now() >= due {
+            // No other fresh place. Keep this one and look again later.
+            SESSION.with_borrow_mut(|slot| {
+                if let Some(s) = slot.as_mut() {
+                    s.rotate_at = Some(Instant::now() + ROTATE_EVERY);
+                }
+            });
+        }
+    }
     let changed = SESSION.with_borrow_mut(|slot| {
         let s = slot.as_mut()?;
         if let Some(mixer) = MIXER.get() {
@@ -194,6 +278,7 @@ impl Mixer {
         self.play.enable(!playing);
         self.stop.enable(playing);
         self.background.enable(playing);
+        self.rotate.enable(!playing && all_locations());
     }
 
     fn levels(self) -> Levels {
@@ -241,7 +326,11 @@ impl Mixer {
             return;
         }
         let status = Status::Starting;
-        let message = status_text(&location, scene, &status);
+        let mut message = status_text(&location, scene, &status);
+        let rotate_at = (all && self.rotate.is_checked()).then(|| Instant::now() + ROTATE_EVERY);
+        if rotate_at.is_some() {
+            message += " Rotating through saved locations every minute.";
+        }
         SESSION.set(Some(Session {
             audio,
             location,
@@ -249,6 +338,7 @@ impl Mixer {
             levels,
             scene,
             status,
+            rotate_at,
         }));
         self.buttons(true);
         self.stop.set_focus();
@@ -397,6 +487,11 @@ pub(super) fn show() {
     let stop = button("&Stop");
     let background = button("Keep playing in &background");
     sizer.add_sizer(&buttons, 0, wide, 8);
+    let rotate = CheckBox::builder(&dialog)
+        .with_label("&Rotate through saved locations, one at a time, every minute")
+        .build();
+    rotate.set_value(SESSION.with_borrow(|s| s.as_ref().is_some_and(|s| s.rotate_at.is_some())));
+    sizer.add(&rotate, 0, wide, 8);
     sizer.add(&label("Stat&us"), 0, wide, 6);
     let status = TextCtrl::builder(&dialog)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
@@ -450,6 +545,7 @@ pub(super) fn show() {
         play,
         stop,
         background,
+        rotate,
         volumes,
         status,
     };
@@ -545,6 +641,35 @@ mod tests {
             Scene::from_current(&current, when, now).unwrap()
         });
         assert_ne!(scenes[0], scenes[1]);
+    }
+
+    #[test]
+    fn rotation_takes_the_next_fresh_place_and_never_a_stale_one() {
+        use chrono::TimeZone;
+        let places = ["A", "B", "C"].map(|n| Location::new(n, 40.0, -90.0));
+        let now = Utc.with_ymd_and_hms(2026, 12, 29, 15, 30, 0).unwrap();
+        let c = aw_core::model::CurrentConditions {
+            condition: Some("Light rain".into()),
+            ..Default::default()
+        };
+        let rain = Scene::from_current(&c, now, now).unwrap();
+        let fresh = |stale: &'static [&'static str]| {
+            move |l: &Location| (!stale.contains(&l.name.as_str())).then_some(rain)
+        };
+        let next = |current: usize, stale| {
+            next_in_rotation(&places, &places[current], fresh(stale)).map(|(l, _)| l.name.clone())
+        };
+        assert_eq!(next(0, &[]).as_deref(), Some("B"));
+        assert_eq!(next(2, &[]).as_deref(), Some("A"));
+        assert_eq!(next(0, &["B"]).as_deref(), Some("C"));
+        assert_eq!(next(0, &["B", "C"]), None);
+        let gone = Location::new("Removed", 1.0, 1.0);
+        assert_eq!(
+            next_in_rotation(&places, &gone, fresh(&[]))
+                .map(|(l, _)| l.name.clone())
+                .as_deref(),
+            Some("A")
+        );
     }
 
     #[test]
