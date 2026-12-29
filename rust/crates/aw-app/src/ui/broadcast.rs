@@ -1,4 +1,5 @@
 //! One transcript per playback cycle. Background completions cannot update a reopened dialog.
+mod music;
 use super::{
     forecast_products::{self as worker, ai_summary},
     main_window::window,
@@ -13,6 +14,7 @@ use aw_core::{
     settings::AppSettings,
 };
 use local_tts_core::{catalog, kokoro::Kokoro, Language, SynthesisRequest, Synthesizer};
+use music::{Music, TRACKS};
 use rodio::Player;
 use std::{
     cell::RefCell,
@@ -288,6 +290,7 @@ const PREFS: &str = "local_broadcast";
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Preferences {
     narrator: usize,
+    track: usize,
     voice: u8,
     music: u8,
 }
@@ -304,12 +307,21 @@ impl Preferences {
                 .iter()
                 .position(|(_, id)| v["narrator"] == *id)
                 .unwrap_or(0),
+            track: TRACKS
+                .iter()
+                .position(|track| v["track"] == track.id)
+                .unwrap_or(0),
             voice: percent("voice", 90),
             music: percent("music", 0),
         }
     }
     fn value(self) -> serde_json::Value {
-        serde_json::json!({"narrator": VOICES[self.narrator].1,"voice":self.voice,"music":self.music})
+        serde_json::json!({
+            "narrator": VOICES[self.narrator].1,
+            "track": TRACKS[self.track].id,
+            "voice": self.voice,
+            "music": self.music
+        })
     }
 }
 
@@ -348,6 +360,7 @@ struct Job {
     // Only an actual spoken cycle owns a fixed transcript.
     narration: bool,
     continuous: bool,
+    track: AtomicU8,
     voice: AtomicU8,
     music: AtomicU8,
     paused: AtomicBool,
@@ -358,17 +371,21 @@ impl Job {
         self.stop.store(true, Ordering::Release);
         self.ai.cancel();
     }
-    fn update_players(&self, voice: &Player, bed: &Player, level: f32) -> bool {
+    fn update_players(&self, voice: &Player, bed: &mut Music, level: f32) -> Result<bool, String> {
+        let paused = self.paused.load(Ordering::Acquire);
         voice.set_volume(f32::from(self.voice.load(Ordering::Relaxed)) / 100.0);
-        bed.set_volume(level * f32::from(self.music.load(Ordering::Relaxed)) / 100.0);
-        if self.paused.load(Ordering::Acquire) {
+        if paused {
             voice.pause();
-            bed.pause();
-            return false;
+        } else {
+            voice.play();
         }
-        voice.play();
-        bed.play();
-        true
+        bed.update(
+            self.track.load(Ordering::Relaxed) as usize,
+            self.music.load(Ordering::Relaxed),
+            level,
+            paused,
+        )?;
+        Ok(!paused)
     }
 
     fn interrupt<'a>(
@@ -466,6 +483,8 @@ struct Broadcast {
     radar: RefCell<Option<Arc<AtomicBool>>>,
     active: RefCell<Option<Arc<Job>>>,
     choice: Choice,
+    track: Choice,
+    music_toggle: Button,
     voice: SpinCtrl,
     music: SpinCtrl,
 }
@@ -643,8 +662,24 @@ impl Broadcast {
                 .map(|n| n as usize)
                 .filter(|&i| i < VOICES.len())
                 .unwrap_or(0),
+            track: self
+                .track
+                .get_selection()
+                .map(|n| n as usize)
+                .filter(|&i| i < TRACKS.len())
+                .unwrap_or(0),
             voice: self.voice.value().clamp(0, 100) as u8,
             music: self.music.value().clamp(0, 100) as u8,
+        }
+    }
+
+    fn apply_audio(&self) {
+        let prefs = self.preferences();
+        self.music_toggle.set_label(&music_button(prefs.music));
+        if let Some(job) = self.active.borrow().as_ref() {
+            job.track.store(prefs.track as u8, Ordering::Relaxed);
+            job.voice.store(prefs.voice, Ordering::Relaxed);
+            job.music.store(prefs.music, Ordering::Relaxed);
         }
     }
 
@@ -681,6 +716,7 @@ impl Broadcast {
             playback: matches!(task, Task::Playback(_)),
             narration: matches!(task, Task::Playback(_)) && prefs.voice > 0,
             continuous: matches!(task, Task::Playback(true)),
+            track: AtomicU8::new(prefs.track as u8),
             voice: AtomicU8::new(prefs.voice),
             music: AtomicU8::new(prefs.music),
             ..Default::default()
@@ -731,38 +767,26 @@ impl Broadcast {
         );
     }
 }
-const MUSIC: &[u8] = include_bytes!("../../breaks-in-the-clouds.ogg");
+const ENABLE_LEVEL: u8 = 70;
 
-// Symphonia can report a zero-length first span before decoding the OGG.
-// Repeating that span directly can yield a permanently silent player.
-fn music_track() -> Result<rodio::buffer::SamplesBuffer, String> {
-    use rodio::Source;
-    let error = "Cannot decode background music. Set music volume to zero to use speech only.";
-    let source = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)).map_err(|_| error)?;
-    let (channels, rate) = (source.channels(), source.sample_rate());
-    let samples: Vec<_> = source.collect();
-    if samples.is_empty() {
-        return Err(error.into());
+fn music_button(volume: u8) -> String {
+    if volume == 0 {
+        format!("Music off. &Enable at {ENABLE_LEVEL}%")
+    } else {
+        format!("Music at {volume}%. Mut&e music")
     }
-    Ok(rodio::buffer::SamplesBuffer::new(channels, rate, samples))
 }
-fn music_loop() -> Result<impl rodio::Source, String> {
-    use rodio::Source;
-    Ok(music_track()?.repeat_infinite())
-}
+
 fn music_only(job: &Job) -> Result<(), String> {
     let device = aw_audio::output::open_sink()
         .map_err(|_| "No audio output available. Check your playback device and retry.")?;
     let voice = Player::connect_new(device.mixer());
-    let bed = Player::connect_new(device.mixer());
-    job.update_players(&voice, &bed, 0.28);
-    if job.continuous {
-        bed.append(music_loop()?);
-    } else {
-        bed.append(music_track()?);
-    }
-    while !job.stopped() && !bed.empty() {
-        job.update_players(&voice, &bed, 0.28);
+    let mut bed = Music::new(device.mixer(), job.continuous);
+    while !job.stopped() && !bed.finished() {
+        if !job.continuous && !bed.ready() && job.music.load(Ordering::Relaxed) == 0 {
+            break;
+        }
+        job.update_players(&voice, &mut bed, music::FULL)?;
         std::thread::sleep(Duration::from_millis(20));
     }
     bed.stop();
@@ -787,9 +811,7 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Resul
     let device = aw_audio::output::open_sink()
         .map_err(|_| "No audio output available. Check your playback device and retry.")?;
     let voice = Player::connect_new(device.mixer());
-    let bed = Player::connect_new(device.mixer());
-    bed.set_volume(0.0);
-    let mut music_loaded = false;
+    let mut bed = Music::new(device.mixer(), true);
     let mut level = 0.0_f32;
     let mut script = text.to_owned();
     let mut cycle = 1u64;
@@ -837,11 +859,9 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Resul
                     bed.stop();
                     break;
                 }
-                if !music_loaded && job.music.load(Ordering::Relaxed) > 0 {
-                    bed.append(music_loop()?);
-                    music_loaded = true;
-                }
-                if !job.update_players(&voice, &bed, level) {
+                if !job.update_players(&voice, &mut bed, level)?
+                    || (intro > 0 && job.music.load(Ordering::Relaxed) > 0 && !bed.ready())
+                {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
                 }
@@ -889,10 +909,13 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Resul
                 }
                 let target = if ending {
                     0.0
-                } else if intro > 10 || voice.empty() && intro == 0 {
-                    0.28
+                } else if intro > 10
+                    || job.voice.load(Ordering::Relaxed) == 0
+                    || voice.empty() && intro == 0
+                {
+                    music::FULL
                 } else {
-                    0.085
+                    music::DUCKED
                 };
                 level += (target - level).clamp(if ending { -0.004 } else { -0.022 }, 0.012);
                 if ending && (job.music.load(Ordering::Relaxed) == 0 || level <= 0.001) {
@@ -920,7 +943,7 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Resul
             if job.stopped() {
                 return Ok(());
             }
-            job.update_players(&voice, &bed, level);
+            job.update_players(&voice, &mut bed, level)?;
             match receive.recv_timeout(Duration::from_millis(20)) {
                 Ok(next) => {
                     script = next;
@@ -1000,29 +1023,55 @@ pub(super) fn show() {
         .build();
     transcript.set_name("Broadcast transcript");
     s.add(&transcript, 1, SizerFlag::Expand | SizerFlag::All, 8);
-    let narrator = StaticText::builder(&panel)
-        .with_label("English &narrator:")
-        .build();
-    s.add(&narrator, 0, SizerFlag::Left, 5);
-    let choice = Choice::builder(&panel)
-        .with_choices(VOICES.iter().map(|v| v.0.to_string()).collect())
-        .build();
-    choice.set_name("English narrator");
-    choice.set_selection(prefs.narrator as u32);
-    s.add(&choice, 0, SizerFlag::Expand | SizerFlag::All, 5);
+    let options = BoxSizer::builder(Orientation::Horizontal).build();
+    let chooser = |title: &str, names: Vec<String>, selected: usize| {
+        let column = BoxSizer::builder(Orientation::Vertical).build();
+        let label = StaticText::builder(&panel).with_label(title).build();
+        column.add(&label, 0, SizerFlag::Left, 5);
+        let list = Choice::builder(&panel).with_choices(names).build();
+        list.set_name(&title.replace('&', ""));
+        list.set_selection(selected as u32);
+        column.add(&list, 0, SizerFlag::Expand | SizerFlag::All, 4);
+        options.add_sizer(&column, 1, SizerFlag::Expand, 0);
+        list
+    };
+    let choice = chooser(
+        "English &narrator:",
+        VOICES.iter().map(|v| v.0.to_owned()).collect(),
+        prefs.narrator,
+    );
+    let track = chooser(
+        "Music &bed:",
+        TRACKS.iter().map(|t| t.name.to_owned()).collect(),
+        prefs.track,
+    );
+    s.add_sizer(&options, 0, SizerFlag::Expand | SizerFlag::All, 3);
+    let levels = BoxSizer::builder(Orientation::Horizontal).build();
     let volume = |name: &str, value: u8| {
+        let column = BoxSizer::builder(Orientation::Vertical).build();
         let title = StaticText::builder(&panel).with_label(name).build();
-        s.add(&title, 0, SizerFlag::Left, 5);
+        column.add(&title, 0, SizerFlag::Left, 5);
         let control = SpinCtrl::builder(&panel)
             .with_initial_value(value.into())
             .with_range(0, 100)
             .build();
         control.set_name(&name.replace('&', ""));
-        s.add(&control, 0, SizerFlag::Expand | SizerFlag::All, 3);
+        column.add(&control, 0, SizerFlag::Expand | SizerFlag::All, 3);
+        levels.add_sizer(&column, 1, SizerFlag::Expand, 0);
         control
     };
-    let voice = volume("&Voice volume (0–100%)", prefs.voice);
-    let music = volume("Background &music volume (0 for speech only)", prefs.music);
+    let voice = volume("&Voice volume (0 for music only)", prefs.voice);
+    let music = volume("Background &music volume (0–100%)", prefs.music);
+    let music_toggle = Button::builder(&panel)
+        .with_label(&music_button(prefs.music))
+        .build();
+    levels.add(
+        &music_toggle,
+        0,
+        SizerFlag::AlignCenterVertical | SizerFlag::All,
+        3,
+    );
+    s.add_sizer(&levels, 0, SizerFlag::Expand | SizerFlag::All, 3);
     let radar_status = StaticText::builder(&panel)
         .with_label("Checking local radar.")
         .build();
@@ -1056,21 +1105,46 @@ pub(super) fn show() {
         radar: RefCell::default(),
         active: RefCell::default(),
         choice,
+        track,
+        music_toggle,
         voice,
         music,
     });
     worker::register(id, ui.clone());
     OPEN.with(|o| o.replace(Rc::downgrade(&ui)));
     for volume in [voice, music] {
-        let ui = ui.clone();
-        volume.bind_internal(EventType::SPINCTRL, move |_| {
-            let prefs = ui.preferences();
-            if let Some(job) = ui.active.borrow().as_ref() {
-                job.voice.store(prefs.voice, Ordering::Relaxed);
-                job.music.store(prefs.music, Ordering::Relaxed);
-            }
-        });
+        for event in [EventType::SPINCTRL, EventType::TEXT] {
+            let ui = ui.clone();
+            volume.bind_internal(event, move |e: Event| {
+                ui.apply_audio();
+                e.skip(true);
+            });
+        }
     }
+    let selection_ui = ui.clone();
+    track.on_selection_changed(move |_| {
+        selection_ui.apply_audio();
+        if music.value() == 0 {
+            announce(&format!(
+                "{}. Music is off. Press Alt+E to enable it.",
+                TRACKS[selection_ui.preferences().track].name
+            ));
+        }
+    });
+    let toggle_ui = ui.clone();
+    music_toggle.on_click(move |_| {
+        let level = if music.value() == 0 { ENABLE_LEVEL } else { 0 };
+        music.set_value(level.into());
+        toggle_ui.apply_audio();
+        if level == 0 {
+            announce("Music muted.");
+        } else {
+            announce(&format!(
+                "{}. Music at {level} percent.",
+                TRACKS[toggle_ui.preferences().track].name
+            ));
+        }
+    });
     ui.check_radar();
     let timer = wxdragon::timer::Timer::new(&dialog);
     let view = ui.clone();
@@ -1202,6 +1276,7 @@ pub(super) fn show() {
             {
                 Some('t') => transcript.set_focus(),
                 Some('n') => choice.set_focus(),
+                Some('b') => track.set_focus(),
                 Some('v') => voice.set_focus(),
                 Some('m') => music.set_focus(),
                 _ => {
@@ -1384,71 +1459,24 @@ mod tests {
     }
 
     #[test]
-    fn review_loop_plays_music_through_the_mixer() {
-        use rodio::Source;
-        let source = music_loop().unwrap();
-        let (mixer, mut output) = rodio::mixer::mixer(source.channels(), source.sample_rate());
-        let bed = Player::connect_new(&mixer);
-        let voice = Player::connect_new(&mixer);
-        let job = Job::default();
-        job.music.store(100, Ordering::Relaxed);
-        job.update_players(&voice, &bed, 0.28);
-        bed.append(source);
-        let length = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC))
-            .unwrap()
-            .count();
-        let peak =
-            |out: &mut rodio::mixer::MixerSource| out.take(96000).map(f32::abs).fold(0.0, f32::max);
-        let intro = peak(&mut output);
-        assert!(intro > 0.001, "silent music intro");
-        job.update_players(&voice, &bed, 0.085);
-        output.by_ref().take(length - 96000).for_each(drop);
-        let ducked = peak(&mut output);
-        assert!(
-            ducked > 0.0 && ducked < intro * 0.4,
-            "intro {intro}, second pass {ducked}"
-        );
-    }
-
-    #[test]
-    fn independent_live_levels_and_shared_pause() {
-        let job = Job::default();
-        let (voice, _v) = Player::new();
-        let (bed, _b) = Player::new();
-        job.voice.store(85, Ordering::Relaxed);
-        assert!(job.update_players(&voice, &bed, 0.28));
-        assert_eq!(voice.volume(), 0.85);
-        assert_eq!(bed.volume(), 0.0);
-        job.music.store(50, Ordering::Relaxed);
-        job.paused.store(true, Ordering::Release);
-        assert!(!job.update_players(&voice, &bed, 0.28));
-        assert!(voice.is_paused() && bed.is_paused());
-        job.paused.store(false, Ordering::Release);
-        assert!(job.update_players(&voice, &bed, 0.28));
-        assert!(!voice.is_paused() && !bed.is_paused());
-        assert_eq!(voice.volume(), 0.85);
-        assert_eq!(bed.volume(), 0.14);
-        job.update_players(&voice, &bed, 0.085);
-        assert_eq!(voice.volume(), 0.85);
-        assert_eq!(bed.volume(), 0.0425);
-    }
-
-    #[test]
     fn preferences_are_bounded_and_do_not_save_weather_or_credentials() {
         let prefs = Preferences::read(
             &serde_json::json!({"voice":-3,"music":255,"narrator":"invalid","api_key":"secret"}),
         );
         assert_eq!(
             prefs.value(),
-            serde_json::json!({"voice":90,"music":0,"narrator":"af_heart"})
+            serde_json::json!({"voice":90,"music":0,"narrator":"af_heart","track":"breaks-in-the-clouds"})
         );
         for narrator in 0..VOICES.len() {
-            let chosen = Preferences {
-                narrator,
-                voice: 75,
-                music: 18,
-            };
-            assert_eq!(Preferences::read(&chosen.value()), chosen);
+            for track in 0..TRACKS.len() {
+                let chosen = Preferences {
+                    narrator,
+                    track,
+                    voice: 75,
+                    music: 18,
+                };
+                assert_eq!(Preferences::read(&chosen.value()), chosen);
+            }
         }
     }
 
@@ -1461,6 +1489,7 @@ mod tests {
         .unwrap();
         let prefs = Preferences {
             narrator: 3,
+            track: 2,
             voice: 44,
             music: 20,
         };
@@ -1543,10 +1572,22 @@ mod tests {
     }
 
     #[test]
-    fn embedded_music_decodes() {
-        let mut source = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)).unwrap();
-        assert!(source.by_ref().take(96000).any(|s| s.abs() > 0.005));
+    fn old_preferences_and_track_changes_preserve_explicit_mute() {
+        for saved in [
+            serde_json::Value::Null,
+            serde_json::json!({"music":0}),
+            serde_json::json!({"track":"unknown","music":0}),
+        ] {
+            let prefs = Preferences::read(&saved);
+            assert_eq!((prefs.track, prefs.music), (0, 0));
+            assert!(music_button(prefs.music).contains("off"));
+            let changed = Preferences { track: 3, ..prefs };
+            assert_eq!(Preferences::read(&changed.value()), changed);
+        }
+        let prev = Preferences::read(&serde_json::json!({"voice":0,"music":63}));
+        assert_eq!((prev.track, prev.voice, prev.music), (0, 0, 63));
     }
+
     #[test]
     fn forecast_prefers_detail_and_falls_back_to_short() {
         use aw_core::model::{Forecast, ForecastPeriod};
