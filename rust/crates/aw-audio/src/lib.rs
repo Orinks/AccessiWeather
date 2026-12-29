@@ -44,6 +44,7 @@ pub mod output;
 pub mod pack;
 pub mod player;
 mod py;
+pub mod soundscape;
 pub mod submission;
 
 #[cfg(test)]

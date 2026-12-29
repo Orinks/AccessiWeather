@@ -516,6 +516,7 @@ struct AppSinks;
 
 impl Sinks for AppSinks {
     fn toast(&mut self, toast: &Toast) {
+        aw_audio::soundscape::quiet_for(std::time::Duration::from_secs(8));
         if !crate::lifecycle::with_notifier(|n| n.send(toast)) {
             tracing::warn!(
                 "[notify] notifier.send_notification returned False: {:?}",
@@ -535,6 +536,7 @@ impl Sinks for AppSinks {
     }
 
     fn popup(&mut self, popup: Popup) {
+        aw_audio::soundscape::quiet_for(std::time::Duration::from_secs(8));
         // `wx.CallAfter`: the dialogs are modal.
         post_to_ui(move || match popup {
             Popup::Details(alert) => super::show_alert_details(&alert),

@@ -32,6 +32,7 @@ mod settings_tabs;
 mod shortcuts;
 mod soundpack_manager;
 mod soundpack_wizard;
+mod soundscape;
 mod tray_text_format_dialog;
 pub(crate) mod updates;
 mod weather_assistant_dialog;

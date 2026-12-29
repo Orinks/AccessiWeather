@@ -10,6 +10,8 @@ use super::{commands, locations};
 pub(crate) const ID_PREFERENCES: Id = 5022;
 pub(crate) const ID_REFRESH: Id = 5123;
 
+const ID_SOUNDSCAPE: Id = ID_HIGHEST + 31;
+const ID_STOP_SOUNDSCAPE: Id = ID_HIGHEST + 32;
 pub(crate) const ID_ADD_LOCATION: Id = ID_HIGHEST + 1;
 pub(crate) const ID_EDIT_LOCATION: Id = ID_HIGHEST + 2;
 pub(crate) const ID_REMOVE_LOCATION: Id = ID_HIGHEST + 3;
@@ -122,6 +124,17 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
 
     let tools = Menu::builder()
         .append_item(
+            ID_SOUNDSCAPE,
+            "&Weather Soundscape...",
+            "Hear the current weather for one saved location",
+        )
+        .append_item(
+            ID_STOP_SOUNDSCAPE,
+            "S&top Weather Soundscape",
+            "Stop background weather sounds",
+        )
+        .append_separator()
+        .append_item(
             ID_SOUNDPACK_MANAGER,
             "&Soundpack Manager...",
             "Manage sound packs",
@@ -195,6 +208,12 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
 
 /// One dispatch point for every menu command.
 pub(crate) fn on_menu(id: Id) {
+    match id {
+        ID_SOUNDSCAPE => return super::soundscape::show(),
+        ID_STOP_SOUNDSCAPE => return super::soundscape::stop_playing(),
+        _ => {}
+    }
+    let _hold = super::soundscape::hold_for_menu();
     match id {
         ID_PREFERENCES => locations::on_settings(),
         ID_EXIT => commands::request_exit(),

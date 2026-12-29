@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 
 use aw_core::location::is_us_location;
-use aw_core::model::{EnvironmentalConditions, Location, WeatherAlerts, WeatherData};
+use aw_core::model::{
+    CurrentConditions, EnvironmentalConditions, Location, WeatherAlerts, WeatherData,
+};
 use aw_core::settings::AppSettings;
 use aw_core::source_selection::{self, normalize_data_source};
 use aw_store::weather_cache::WeatherDataCache;
@@ -54,7 +56,7 @@ pub struct ClientSources {
 struct ClientState {
     /// Last alerts per location key, for lifecycle diffs.
     previous_alerts: HashMap<String, WeatherAlerts>,
-    latest_weather: HashMap<String, WeatherData>,
+    latest_weather: HashMap<String, (DateTime<Utc>, WeatherData)>,
     last_minutely_poll: HashMap<String, DateTime<Utc>>,
     /// Air quality polls for alert checks on other saved locations: when,
     /// and what came back (`None` for a failed or empty poll).
@@ -287,11 +289,14 @@ impl WeatherClient {
     }
 
     fn do_fetch_weather_data(&self, location: &Location) -> WeatherData {
-        if self.cfg().data_source == "auto" {
+        let weather = if self.cfg().data_source == "auto" {
             self.fetch_smart_auto_source(location)
         } else {
             self.fetch_single_source(location)
-        }
+        };
+        // A failed refresh must also supersede an earlier success.
+        self.remember_weather_data(&weather);
+        weather
     }
 
     /// Cached weather for a location (stale allowed) without any network.
@@ -329,15 +334,36 @@ impl WeatherClient {
     }
 
     fn remember_weather_data(&self, weather: &WeatherData) {
-        self.state()
-            .latest_weather
-            .insert(location_key(&weather.location), weather.clone());
+        self.state().latest_weather.insert(
+            location_key(&weather.location),
+            (self.now(), weather.clone()),
+        );
     }
 
-    /// `_persist_weather_data`: remember it, and cache it unless it is empty
-    /// or stale.
+    /// The last live current conditions and their fetch time. No network or disk
+    /// I/O. A cache fallback, a partial response without current conditions, or a
+    /// different saved location at the same rounded coordinates is not a match.
+    pub fn current_snapshot(
+        &self,
+        location: &Location,
+    ) -> Option<(DateTime<Utc>, CurrentConditions)> {
+        let state = self.state();
+        let (when, data) = state.latest_weather.get(&location_key(location))?;
+        if data.stale
+            || data.stale_since.is_some()
+            || data.stale_reason.is_some()
+            || data.incomplete_sections.contains("current")
+            || data.location.name != location.name
+            || data.location.latitude != location.latitude
+            || data.location.longitude != location.longitude
+        {
+            return None;
+        }
+        Some((*when, data.current.clone()?))
+    }
+
+    /// Cache the response on disk unless it is empty or stale.
     fn persist_weather_data(&self, location: &Location, weather: &WeatherData) {
-        self.remember_weather_data(weather);
         if let Some(cache) = &self.offline_cache {
             if weather.has_any_data() && !weather.stale {
                 cache.store(location, weather, self.now());
@@ -350,7 +376,7 @@ impl WeatherClient {
             .state()
             .latest_weather
             .get(&location_key(location))
-            .cloned();
+            .map(|(_, data)| data.clone());
         latest.or_else(|| self.get_cached_weather(location))
     }
 

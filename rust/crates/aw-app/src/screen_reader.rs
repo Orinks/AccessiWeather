@@ -154,6 +154,9 @@ fn announce_with_interrupt(text: &str, interrupt: bool) {
 /// prism's own player only ever uses the system default device.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn speak(backend: &Backend, queue: u64, text: &str, interrupt: bool) -> prismer::Result<()> {
+    // External screen readers do not report speech completion to the mixer.
+    let words = text.split_whitespace().count() as u64;
+    aw_audio::soundscape::quiet_for(std::time::Duration::from_millis(400 + 350 * words));
     #[cfg(windows)]
     if backend.supports(Features::IS_SPEECH_ENGINE) && backend.supports(Features::SPEAK_TO_MEMORY) {
         match render(backend, text) {

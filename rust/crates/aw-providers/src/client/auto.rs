@@ -376,7 +376,6 @@ impl WeatherClient {
             cached.stale = true;
             cached.stale_reason = Some(ALL_SOURCES_FAILED_REASON.into());
             tracing::info!("Returning stale cached data for {}", location.name);
-            self.remember_weather_data(&cached);
             return cached;
         }
         WeatherData {

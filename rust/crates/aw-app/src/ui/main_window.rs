@@ -396,6 +396,7 @@ fn on_close(e: &Event) {
         return;
     }
     // Stop timers and drop handles before wx tears the window down.
+    super::soundscape::shutdown();
     super::scheduled_readings::stop_scheduled_readings();
     for slot in [&UPDATE_TIMER, &EVENT_TIMER, &DEBOUNCE_TIMER] {
         slot.with(|t| {
