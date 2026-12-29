@@ -8,10 +8,10 @@ use aw_core::model::Location;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::http::{HttpClient, HttpError};
+use crate::http::{HttpClient, HttpError, HttpRequest};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const STORM_ATTRIBUTES_URL: &str =
-    "https://mesonet.agron.iastate.edu/geojson/nexrad_attr.geojson";
+pub const STORM_ATTRIBUTES_URL: &str = "https://mesonet.agron.iastate.edu/geojson/nexrad_attr.py";
 const RADIUS_MILES: f64 = 60.0;
 /// Several radars see one storm; cells this close are told once.
 const SAME_STORM_MILES: f64 = 5.0;
@@ -49,7 +49,7 @@ pub struct StormCell {
     pub bearing: f64,
     /// Where the storm is heading, degrees; `None` when nearly stationary.
     pub heading: Option<f64>,
-    pub speed_mph: f64,
+    pub speed_mph: Option<f64>,
     pub max_dbz: f64,
     pub top_feet: f64,
     pub severe_hail_percent: f64,
@@ -66,15 +66,70 @@ pub fn local_report(
     http: &dyn HttpClient,
     location: &Location,
     now: DateTime<Utc>,
+    cancel: &AtomicBool,
 ) -> Result<Option<String>, HttpError> {
-    if !aw_core::is_us_location(location) {
+    if !location.valid_coordinates() || !aw_core::is_us_location(location) {
         return Ok(None);
     }
-    let json = http.get_json(STORM_ATTRIBUTES_URL)?;
+    let request = HttpRequest::new(STORM_ATTRIBUTES_URL)
+        .header("Accept", "application/geo+json, application/json");
+    let mut retries = 0;
+    let json = loop {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let response = http.send(&request);
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        match response.and_then(|r| r.error_for_status()?.json()) {
+            Err(e) if retries < 2 && e.is_retryable() => {
+                retries += 1;
+                for _ in 0..5 * retries {
+                    if cancel.load(Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            result => break result?,
+        }
+    };
+    let invalid = |message: &str| HttpError::Json {
+        url: STORM_ATTRIBUTES_URL.into(),
+        message: message.into(),
+    };
+    let features = json["features"]
+        .as_array()
+        .ok_or_else(|| invalid("Missing radar features"))?;
+    if json["type"] != "FeatureCollection"
+        || (features.is_empty() && json.get("generated_at").is_none())
+        || json.get("generated_at").is_some_and(|stamp| {
+            !stamp
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .is_some_and(|t| fresh(t, now))
+        })
+    {
+        return Err(invalid("Invalid or expired radar feed"));
+    }
+    if !features.is_empty()
+        && !features
+            .iter()
+            .filter_map(|f| cell(f, location.latitude, location.longitude))
+            .any(|c| fresh(c.scanned, now))
+    {
+        return Err(invalid("No usable recent scans"));
+    }
     Ok(Some(report(
         &cells_near(&json, location.latitude, location.longitude, now),
         now,
     )))
+}
+
+fn fresh(t: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    (now - chrono::Duration::minutes(STALE_MINUTES)..=now + chrono::Duration::seconds(60))
+        .contains(&t)
 }
 
 /// Fresh cells within the radius, nearest first, one per storm.
@@ -84,16 +139,24 @@ pub fn cells_near(json: &Value, lat: f64, lon: f64, now: DateTime<Utc>) -> Vec<S
         .into_iter()
         .flatten()
         .filter_map(|f| cell(f, lat, lon))
-        .filter(|c| c.distance_miles <= RADIUS_MILES)
-        .filter(|c| (now - c.scanned).num_minutes() <= STALE_MINUTES)
+        .filter(|c| fresh(c.scanned, now))
         .collect();
-    cells.sort_by(|a, b| a.distance_miles.total_cmp(&b.distance_miles));
+    // Multiple scans can include the same track at different positions.
+    cells.sort_by_key(|c| std::cmp::Reverse(c.scanned));
+    let mut seen = std::collections::HashSet::new();
+    cells.retain(|c| {
+        seen.insert((c.radar.clone(), c.id.clone())) && c.distance_miles <= RADIUS_MILES
+    });
     let mut kept: Vec<StormCell> = vec![];
     for c in cells {
-        if !kept.iter().any(|k| apart(k, &c) < SAME_STORM_MILES) {
+        if !kept
+            .iter()
+            .any(|k| k.radar != c.radar && apart(k, &c) < SAME_STORM_MILES)
+        {
             kept.push(c);
         }
     }
+    kept.sort_by(|a, b| a.distance_miles.total_cmp(&b.distance_miles));
     kept
 }
 
@@ -101,54 +164,64 @@ fn cell(feature: &Value, lat: f64, lon: f64) -> Option<StormCell> {
     let p = &feature["properties"];
     let point = feature["geometry"]["coordinates"].as_array()?;
     let (slon, slat) = (point.first()?.as_f64()?, point.get(1)?.as_f64()?);
+    if !(-90.0..=90.0).contains(&slat) || !(-180.0..=180.0).contains(&slon) {
+        return None;
+    }
     let num = |k: &str| p[k].as_f64().unwrap_or(0.0);
-    let knots = num("sknt");
-    let detected = |k: &str| {
+    let knots = p["sknt"].as_f64().filter(|k| (0.0..=200.0).contains(k));
+    let code = |k: &str| {
         p[k].as_str()
-            .is_some_and(|v| !v.eq_ignore_ascii_case("NONE"))
+            .filter(|id| {
+                (1..=8).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
+            .map(str::to_owned)
     };
     Some(StormCell {
-        radar: p["nexrad"].as_str().unwrap_or_default().into(),
-        id: p["storm_id"].as_str().unwrap_or_default().into(),
+        radar: code("nexrad")?,
+        id: code("storm_id")?,
         distance_miles: distance(lat, lon, slat, slon),
         bearing: bearing(lat, lon, slat, slon),
         // The table gives the direction the storm comes from.
-        heading: (knots >= 3.0).then(|| (num("drct") + 180.0) % 360.0),
-        speed_mph: knots * 1.150_78,
-        max_dbz: num("max_dbz"),
+        heading: p["drct"]
+            .as_f64()
+            .filter(|d| (0.0..=360.0).contains(d) && knots.is_some_and(|k| k >= 3.0))
+            .map(|d| (d + 180.0) % 360.0),
+        speed_mph: knots.map(|value| value * 1.150_78),
+        max_dbz: p["max_dbz"]
+            .as_f64()
+            .filter(|x| (0.0..=100.0).contains(x))?,
         top_feet: num("top") * 1000.0,
         severe_hail_percent: num("posh"),
         hail_percent: num("poh"),
         hail_inches: num("max_size"),
         rotation_rank: p["meso"].as_str().and_then(|m| m.parse().ok()).unwrap_or(0),
-        tornado_signature: detected("tvs"),
+        tornado_signature: matches!(p["tvs"].as_str().map(str::trim), Some("TVS" | "ETVS")),
         scanned: p["valid"].as_str()?.parse().ok()?,
     })
 }
 
 pub fn report(cells: &[StormCell], now: DateTime<Utc>) -> String {
+    let source = format!("Local radar. NEXRAD via Iowa Environmental Mesonet, checked {} UTC. Check official alerts for warnings.", now.format("%b %d at %H:%M"));
     if cells.is_empty() {
-        return "Local radar. The radar shows no storm cells within 60 miles. \
+        return format!(
+            "{source} No recent storm cells reported within 60 miles. Coverage may be incomplete. \
                 Light rain and snow are not tracked as storm cells."
-            .into();
+        );
     }
-    let newest = cells.iter().map(|c| c.scanned).max().unwrap_or(now);
+
     let count = match cells.len() {
         1 => "one storm cell".to_string(),
         n => format!("{n} storm cells"),
     };
-    let mut lines = vec![format!(
-        "Local radar, {}. The radar shows {count} within 60 miles.",
-        age(newest, now)
-    )];
-    lines.extend(cells.iter().take(MAX_TOLD).map(describe));
+    let mut lines = vec![format!("{source} The feed lists {count} within 60 miles.")];
+    lines.extend(cells.iter().take(MAX_TOLD).map(|c| describe(c, now)));
     if cells.len() > MAX_TOLD {
         lines.push(format!("{} more farther away.", cells.len() - MAX_TOLD));
     }
     lines.join("\n")
 }
 
-fn describe(c: &StormCell) -> String {
+fn describe(c: &StormCell, now: DateTime<Utc>) -> String {
     let strength = match c.max_dbz {
         d if d >= 60.0 => "An intense",
         d if d >= 50.0 => "A strong",
@@ -156,26 +229,29 @@ fn describe(c: &StormCell) -> String {
         _ => "A light",
     };
     let mut s = format!(
-        "{strength} storm {} {}.",
+        "{} radar, {}. {strength} storm {} {}.",
+        c.radar,
+        age(c.scanned, now),
         miles(c.distance_miles),
         if c.distance_miles < 2.0 {
-            "from you, overhead or nearly so".to_string()
+            "from the selected location".to_string()
         } else {
-            format!("{} of you", compass(c.bearing))
+            format!("{} of the selected location", compass(c.bearing))
         }
     );
-    match c.heading {
-        Some(h) => {
+    match (c.heading, c.speed_mph) {
+        (Some(h), Some(speed)) => {
             s += &format!(
                 " Moving {} at {} miles an hour.",
                 compass(h),
-                (c.speed_mph / 5.0).round() * 5.0
+                (speed / 5.0).round() * 5.0
             );
-            if let Some(path) = toward(c, h) {
+            if let Some(path) = toward(c, h, now) {
                 s += &path;
             }
         }
-        None => s += " Nearly stationary.",
+        (_, Some(speed)) if speed < 3.0 * 1.150_78 => s += " Nearly stationary.",
+        _ => s += " Motion unavailable.",
     }
     if c.tornado_signature {
         s += " The radar shows very tight rotation, a tornado vortex signature.";
@@ -184,27 +260,28 @@ fn describe(c: &StormCell) -> String {
     } else if c.rotation_rank >= 5 {
         s += " The radar shows rotation.";
     }
-    if c.severe_hail_percent >= 30.0 {
+    if (30.0..=100.0).contains(&c.severe_hail_percent) {
         s += &format!(
             " Severe hail possible, {:.0} percent chance",
             c.severe_hail_percent
         );
-        if c.hail_inches >= 0.25 {
+        if (0.25..=12.0).contains(&c.hail_inches) {
             s += &format!(", up to about {:.1} inches", c.hail_inches);
         }
         s += ".";
-    } else if c.hail_percent >= 50.0 {
+    } else if (50.0..=100.0).contains(&c.hail_percent) {
         s += " Small hail possible.";
     }
-    if c.top_feet >= 30_000.0 {
+    if (30_000.0..=100_000.0).contains(&c.top_feet) {
         s += &format!(" Tops near {:.0},000 feet.", c.top_feet / 1000.0);
     }
     s
 }
 
 /// When the storm's path passes near the place, how near and how soon.
-fn toward(c: &StormCell, heading: f64) -> Option<String> {
-    if c.distance_miles < 2.0 || c.speed_mph < 3.0 {
+fn toward(c: &StormCell, heading: f64, now: DateTime<Utc>) -> Option<String> {
+    let speed = c.speed_mph?;
+    if c.distance_miles < 2.0 || speed < 3.0 {
         return None;
     }
     let to_place = (c.bearing + 180.0) % 360.0;
@@ -215,15 +292,19 @@ fn toward(c: &StormCell, heading: f64) -> Option<String> {
         return None;
     }
     // A tracked motion is not precise enough to promise a minute.
-    let minutes = match along / c.speed_mph * 60.0 {
+    let remaining = along / speed * 60.0 - (now - c.scanned).num_seconds().max(0) as f64 / 60.0;
+    if !(2.0..=60.0).contains(&remaining) {
+        return None;
+    }
+    let minutes = match remaining {
         m if m < 10.0 => m.round().max(1.0),
         m => (m / 5.0).round() * 5.0,
     };
     Some(if past < 3.0 {
-        format!(" On this path it reaches you in about {minutes:.0} minutes.")
+        format!(" If motion holds, it may pass near the selected location in about {minutes:.0} minutes.")
     } else {
         format!(
-            " On this path it passes {} from you in about {minutes:.0} minutes.",
+            " If motion holds, it may pass {} from the selected location in about {minutes:.0} minutes.",
             miles(past)
         )
     })
@@ -238,6 +319,7 @@ fn age(scanned: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 fn miles(m: f64) -> String {
     match m.round() as i64 {
+        0 => "less than a mile".into(),
         1 => "about 1 mile".into(),
         n => format!("about {n} miles"),
     }
@@ -298,11 +380,14 @@ mod tests {
         let text = report(&cells_near(&json, 40.0, -90.0, now()), now());
         assert!(text.contains("scanned 5 minutes ago"), "{text}");
         assert!(
-            text.contains("A moderate storm about 15 miles west of you."),
+            text.contains("A moderate storm about 15 miles west of the selected location."),
             "{text}"
         );
         assert!(text.contains("Moving east at 30 miles an hour."), "{text}");
-        assert!(text.contains("reaches you in about 30 minutes"), "{text}");
+        assert!(
+            text.contains("selected location in about 25 minutes"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -310,7 +395,7 @@ mod tests {
         let json = json!({"features": [feature("ILX", -90.29, 40.0, json!({"drct": 90}))]});
         let text = report(&cells_near(&json, 40.0, -90.0, now()), now());
         assert!(
-            text.contains("Moving west") && !text.contains("this path"),
+            text.contains("Moving west") && !text.contains("motion holds"),
             "{text}"
         );
     }
@@ -349,7 +434,92 @@ mod tests {
             &cells_near(&json!({"features": []}), 40.0, -90.0, now()),
             now(),
         );
-        assert!(text.contains("no storm cells within 60 miles") && text.contains("snow"));
+        assert!(
+            text.contains("No recent storm cells reported within 60 miles")
+                && text.contains("snow")
+        );
+    }
+
+    #[test]
+    fn fixture_report_checks_source_and_never_sends_location() {
+        let place = Location::new("Private home", 40.0, -90.0).with_country("US");
+        let client=crate::http::FixtureClient::new().with(STORM_ATTRIBUTES_URL,json!({
+            "type":"FeatureCollection","generated_at":now(),"features":[feature("ILX",-90.29,40.0,json!({}))]
+        }));
+        let report = local_report(&client, &place, now(), &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert!(
+            report.contains("Iowa Environmental Mesonet")
+                && report.contains("ILX")
+                && report.contains("UTC")
+        );
+        assert_eq!(client.request_log(), [STORM_ATTRIBUTES_URL]);
+    }
+
+    #[test]
+    fn invalid_or_expired_feed_never_reports_quiet_weather() {
+        let place = Location::new("Private home", 40.0, -90.0).with_country("US");
+        for feed in [
+            json!({"error":"service down"}),
+            json!({"type":"FeatureCollection","features":[{}]}),
+            json!({"type":"FeatureCollection","features":[],"generated_at":"2026-06-01T19:00:00Z"}),
+            json!({"type":"FeatureCollection","features":[feature("ILX",-90.29,40.0,json!({"valid":"2026-06-01T20:30:00Z"}))]}),
+            json!({"type":"FeatureCollection","features":[feature("ILX",-90.29,40.0,json!({"valid":"2026-06-01T19:39:59Z"}))]}),
+        ] {
+            let client = crate::http::FixtureClient::new().with(STORM_ATTRIBUTES_URL, feed);
+            assert!(matches!(
+                local_report(&client, &place, now(), &AtomicBool::new(false)),
+                Err(HttpError::Json { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn temporary_errors_retry_but_permanent_failures_do_not() {
+        let place = Location::new("Home", 40.0, -90.0).with_country("US");
+        for (code, expected) in [(503, 3), (403, 1)] {
+            let client = crate::http::FixtureClient::new().with_status(STORM_ATTRIBUTES_URL, code);
+            let result = local_report(&client, &place, now(), &AtomicBool::new(false));
+            assert_eq!(result.unwrap_err().status(), Some(code));
+            assert_eq!(client.request_log().len(), expected);
+        }
+    }
+
+    #[test]
+    fn cancelled_radar_skips_request_and_drops_in_flight_reply() {
+        struct CancelOnFetch(AtomicBool);
+        impl HttpClient for CancelOnFetch {
+            fn get_json(&self, _: &str) -> Result<Value, HttpError> {
+                assert!(!self.0.swap(true, Ordering::AcqRel), "retried after stop");
+                Err(HttpError::Status {
+                    url: STORM_ATTRIBUTES_URL.into(),
+                    status: 503,
+                })
+            }
+        }
+        let place = Location::new("Home", 40.0, -90.0).with_country("US");
+        let client = CancelOnFetch(AtomicBool::new(false));
+        for _ in 0..2 {
+            assert!(local_report(&client, &place, now(), &client.0)
+                .unwrap()
+                .is_none());
+        }
+        assert!(client.0.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn latest_track_wins_and_missing_motion_is_unknown() {
+        let data = json!({"features":[
+            feature("ILX",-90.1,40.0,json!({"valid":"2026-06-01T20:00:00Z"})),
+            feature("ILX",-90.4,40.0,json!({"drct":null,"tvs":"unknown"})),
+            feature("ILX",-90.41,40.0,json!({"storm_id":"B1","sknt":null})),
+        ]});
+        let cells = cells_near(&data, 40.0, -90.0, now());
+        assert_eq!(cells.len(), 2);
+        let text = report(&cells, now());
+        assert_eq!(text.matches("Motion unavailable").count(), 2);
+        assert!(!text.contains("tornado") && !text.contains("stationary"));
     }
 
     #[test]
@@ -362,6 +532,9 @@ mod tests {
         }
         let mut place = Location::new("Toronto", 43.7, -79.4);
         place.country_code = Some("CA".into());
-        assert_eq!(local_report(&NoNetwork, &place, now()).unwrap(), None);
+        assert_eq!(
+            local_report(&NoNetwork, &place, now(), &AtomicBool::new(false)).unwrap(),
+            None
+        );
     }
 }

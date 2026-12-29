@@ -47,7 +47,7 @@ thread_local! {
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
 }
 
-fn next_id() -> u64 {
+pub(super) fn next_id() -> u64 {
     NEXT_ID.with(|n| {
         let id = n.get();
         n.set(id + 1);
@@ -55,11 +55,11 @@ fn next_id() -> u64 {
     })
 }
 
-fn register(id: u64, object: Rc<dyn Any>) {
+pub(super) fn register(id: u64, object: Rc<dyn Any>) {
     OPEN.with(|o| o.borrow_mut().insert(id, object));
 }
 
-fn unregister(id: u64) {
+pub(super) fn unregister(id: u64) {
     OPEN.with(|o| o.borrow_mut().remove(&id));
 }
 
@@ -70,7 +70,7 @@ fn lookup<T: 'static>(id: u64) -> Option<Rc<T>> {
 
 /// Run `work` on a worker thread, then `done` on the UI thread with the
 /// object registered as `id`, if it is still open.
-fn in_background<T: 'static, R: Send + 'static>(
+pub(super) fn in_background<T: 'static, R: Send + 'static>(
     id: u64,
     work: impl FnOnce() -> R + Send + 'static,
     done: impl FnOnce(&Rc<T>, R) + Send + 'static,
@@ -89,7 +89,7 @@ fn in_background<T: 'static, R: Send + 'static>(
 }
 
 /// Posts a closure to the UI thread for the object registered as `id`.
-fn post_to<T: 'static>(id: u64, f: impl FnOnce(&Rc<T>) + Send + 'static) {
+pub(super) fn post_to<T: 'static>(id: u64, f: impl FnOnce(&Rc<T>) + Send + 'static) {
     post_to_ui(move || {
         if let Some(object) = lookup::<T>(id) {
             f(&object);

@@ -1346,6 +1346,19 @@ This is helpful if you want screen-reader-friendly decoded aviation text instead
 
 An optional AVWX key can improve international aviation support. Leave it alone if you only check US aviation weather occasionally. It is mainly worth adding if international airport weather is important to you, and AccessiWeather includes a button that takes you to the place to get that key.
 
+### Local Broadcast
+
+Select one location, let its weather load, then choose **View > Local Broadcast**. The read-only transcript gets keyboard focus. Use the arrow keys to read, or select and copy text. The report uses the weather already loaded for this location, including available source names, forecast time and a notice for saved weather. Close, refresh the main window and reopen the broadcast to update it.
+
+For US locations, the app requests the Iowa Environmental Mesonet's national NEXRAD storm table and checks distances on your computer. This request does not send your location. The report lists up to four nearby cells within 60 miles, with scan ages and available motion, hail and rotation information. Times assume unchanged motion over the next hour. Coverage can be incomplete. Check official alerts even when no cells are reported. If radar fails, the forecast remains available. Reopen to retry. Radar arriving during playback will be included on the next play.
+
+- Tab or Shift+Tab between controls. Choose an English narrator with the arrow keys. Use **Download Kokoro English voices** once to install the verified model and voices in your configuration folder. After installation, playback works offline.
+- Adjust Voice volume and Background music volume independently with the arrow keys. Music starts at zero. Raise it to hear the instrumental track, which gets quieter during speech. Changes take effect during playback. The narrator applies on the next play. Closing saves these choices separately from radio and sound pack settings.
+- Choose **Play from start**, **Pause or resume**, or **Stop**. Stop also cancels pending radar, download and commentary work. Escape closes the window and stops the broadcast.
+- Only the **Send forecast and location to configured AI** button requests commentary. It sends the weather report and location name to your selected AI provider and may incur charges. Commentary is labeled separately at the end. You can read or play the forecast without an AI key.
+
+Sample mode (`--offline`) labels the sample report, disables network features in this window and leaves your saved settings unchanged.
+
 ### NOAA Weather Radio
 
 Use View > NOAA Weather Radio to open the radio player for the current location.

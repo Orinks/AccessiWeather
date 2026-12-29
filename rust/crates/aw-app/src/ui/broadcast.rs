@@ -1,14 +1,18 @@
 //! One snapshot per dialog. Background completions cannot update a reopened dialog.
-use super::{forecast_products::ai_summary, location_dialog::in_background, main_window::window};
+use super::{
+    forecast_products::{self as worker, ai_summary},
+    main_window::window,
+};
 use crate::{app::with_state, screen_reader::announce};
 use aw_core::model::WeatherData;
 use local_tts_core::{catalog, kokoro::Kokoro, Language, SynthesisRequest, Synthesizer};
-use rodio::{DeviceSinkBuilder, Player};
+use rodio::Player;
 use std::{
     cell::RefCell,
     path::Path,
+    rc::Rc,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
     },
     time::Duration,
@@ -31,13 +35,38 @@ fn script(data: &WeatherData, current: &str) -> String {
     if data.stale {
         lines.push("This is a saved report. Conditions may have changed.".into());
     }
-    if data.alerts.as_ref().is_some_and(|a| a.has_alerts()) {
+    if let Some(sources) = data
+        .source_attribution
+        .as_ref()
+        .filter(|s| !s.contributing_sources.is_empty())
+    {
+        lines.push(format!(
+            "Weather sources: {}.",
+            sources
+                .contributing_sources
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(t) = data.forecast.as_ref().and_then(|f| f.generated_at) {
+        lines.push(format!(
+            "Forecast generated {} UTC.",
+            t.coerce_utc().format("%b %d at %H:%M")
+        ));
+    }
+    if data
+        .alerts
+        .as_ref()
+        .is_some_and(|a| !a.active(chrono::Utc::now()).is_empty())
+    {
         lines.push(
             "Weather alerts are listed. Check Weather Alerts for the full official information."
                 .into(),
         );
     }
-    if data.current.is_some() {
+    if data.current.as_ref().is_some_and(|c| c.has_data()) {
         lines.extend(
             current
                 .lines()
@@ -48,7 +77,12 @@ fn script(data: &WeatherData, current: &str) -> String {
         );
     }
     if let Some(f) = &data.forecast {
-        for p in f.periods.iter().take(6) {
+        for p in f
+            .periods
+            .iter()
+            .filter(|p| p.end_time.is_none_or(|t| t > chrono::Utc::now()))
+            .take(6)
+        {
             if let Some(detail) = p
                 .detailed_forecast
                 .as_deref()
@@ -57,19 +91,71 @@ fn script(data: &WeatherData, current: &str) -> String {
                 .filter(|s| !s.trim().is_empty())
             {
                 lines.push(format!("{}. {}", p.name, detail.trim()));
+            } else if let Some(t) = p.temperature {
+                lines.push(format!(
+                    "{}. {:.0} degrees {}.",
+                    p.name, t, p.temperature_unit
+                ));
             }
         }
     }
-    lines.push(CLOSING.into());
     lines.join("\n\n")
 }
 
 const CLOSING: &str = "That's your local forecast from AccessiWeather.";
 const COMMENTARY: &str = "\n\nAI commentary. Check official forecasts for details.\n\n";
 
-/// The radar segment goes just before the sign-off, keeping any commentary after it.
-fn with_radar(transcript: &str, radar: &str) -> String {
-    transcript.replacen(CLOSING, &format!("{radar}\n\n{CLOSING}"), 1)
+#[derive(Default)]
+struct Report {
+    forecast: String,
+    radar: Option<String>,
+    commentary: Option<String>,
+}
+impl Report {
+    fn text(&self) -> String {
+        let mut text = self.forecast.clone();
+        if let Some(radar) = &self.radar {
+            text.push_str("\n\n");
+            text.push_str(radar);
+        }
+        text.push_str("\n\n");
+        text.push_str(CLOSING);
+        if let Some(ai) = &self.commentary {
+            text.push_str(COMMENTARY);
+            text.push_str(ai);
+        }
+        text
+    }
+}
+
+const PREFS: &str = "local_broadcast";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Preferences {
+    narrator: usize,
+    voice: u8,
+    music: u8,
+}
+impl Preferences {
+    fn read(v: &serde_json::Value) -> Self {
+        let percent = |key: &str, default| {
+            v[key]
+                .as_u64()
+                .filter(|&n| n <= 100)
+                .map_or(default, |n| n as u8)
+        };
+        Self {
+            narrator: VOICES
+                .iter()
+                .position(|(_, id)| v["narrator"] == *id)
+                .unwrap_or(0),
+            voice: percent("voice", 90),
+            music: percent("music", 0),
+        }
+    }
+    fn value(self) -> serde_json::Value {
+        serde_json::json!({"narrator": VOICES[self.narrator].1,"voice":self.voice,"music":self.music})
+    }
 }
 
 fn phrases(text: &str) -> Vec<String> {
@@ -77,13 +163,18 @@ fn phrases(text: &str) -> Vec<String> {
     for line in text.lines() {
         let mut phrase = String::new();
         for word in line.split_whitespace() {
-            if !phrase.is_empty() && phrase.len() + word.len() > 200 {
+            if !phrase.is_empty() && phrase.len() + 1 + word.len() > 200 {
                 out.push(std::mem::take(&mut phrase));
             }
             if !phrase.is_empty() {
                 phrase.push(' ');
             }
-            phrase.push_str(word);
+            for ch in word.chars() {
+                if phrase.len() + ch.len_utf8() > 200 {
+                    out.push(std::mem::take(&mut phrase));
+                }
+                phrase.push(ch);
+            }
         }
         if !phrase.is_empty() {
             out.push(phrase);
@@ -96,6 +187,8 @@ fn phrases(text: &str) -> Vec<String> {
 struct Job {
     stop: AtomicBool,
     narration: bool,
+    voice: AtomicU8,
+    music: AtomicU8,
     paused: AtomicBool,
     ai: aw_ai::CancelToken,
 }
@@ -104,18 +197,37 @@ impl Job {
         self.stop.store(true, Ordering::Release);
         self.ai.cancel();
     }
+    fn update_players(&self, voice: &Player, bed: &Player, level: f32) -> bool {
+        voice.set_volume(f32::from(self.voice.load(Ordering::Relaxed)) / 100.0);
+        bed.set_volume(level * f32::from(self.music.load(Ordering::Relaxed)) / 100.0);
+        if self.paused.load(Ordering::Acquire) {
+            voice.pause();
+            bed.pause();
+            return false;
+        }
+        voice.play();
+        bed.play();
+        true
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
 }
-thread_local! { static ACTIVE:RefCell<Option<Arc<Job>>>=const{RefCell::new(None)}; }
-fn stop() {
-    ACTIVE.with(|slot| {
-        if let Some(job) = slot.take() {
-            job.cancel();
-        }
-    });
+
+struct Broadcast {
+    id: u64,
+    report: RefCell<Report>,
+    transcript: TextCtrl,
+    label: StaticText,
+    radar_status: StaticText,
+    radar: RefCell<Option<Arc<AtomicBool>>>,
+    active: RefCell<Option<Arc<Job>>>,
+    choice: Choice,
+    voice: Slider,
+    music: Slider,
 }
+
 fn status(label: StaticText, msg: &str) {
     label.set_label(msg);
     announce(msg);
@@ -125,74 +237,115 @@ enum Task {
     Download,
     Commentary,
 }
-fn run(
-    label: StaticText,
-    transcript: TextCtrl,
-    task: Task,
-    work: impl FnOnce(&Job) -> Result<(&'static str, Option<String>), String> + Send + 'static,
-) {
-    if ACTIVE.with(|s| s.borrow().is_some()) {
-        announce("Stop the current task first.");
-        return;
-    }
-    let job = Arc::new(Job {
-        narration: matches!(task, Task::Playback),
-        ..Default::default()
-    });
-    ACTIVE.with(|s| s.replace(Some(job.clone())));
-    status(
-        label,
-        match task {
-            Task::Playback => "Preparing narration.",
-            Task::Download => "Downloading voices.",
-            Task::Commentary => "Requesting commentary.",
-        },
-    );
-    let worker = job.clone();
-    in_background(
-        move |_| work(&worker),
-        move |result| {
-            if job.stopped() {
-                return;
-            }
-            ACTIVE.with(|s| s.take());
-            match result {
-                Ok((msg, new_text)) => {
-                    if let Some(t) = new_text {
-                        transcript.set_value(&t);
-                    }
-                    status(label, msg);
-                }
-                Err(e) => status(label, &e),
-            }
-        },
-    );
-}
 
+impl Broadcast {
+    fn preferences(&self) -> Preferences {
+        Preferences {
+            narrator: self
+                .choice
+                .get_selection()
+                .map(|n| n as usize)
+                .filter(|&i| i < VOICES.len())
+                .unwrap_or(0),
+            voice: self.voice.get_value().clamp(0, 100) as u8,
+            music: self.music.get_value().clamp(0, 100) as u8,
+        }
+    }
+
+    fn render(&self) {
+        let text = self.report.borrow().text();
+        if self.transcript.get_value() != text {
+            let (from, to) = self.transcript.get_selection();
+            self.transcript.set_value(&text);
+            self.transcript.set_selection(from, to);
+        }
+    }
+
+    fn stop(&self) {
+        if let Some(job) = self.active.take() {
+            job.cancel();
+        }
+        if let Some(cancel) = self.radar.take() {
+            cancel.store(true, Ordering::Release);
+            self.radar_status.set_label("Radar check stopped.");
+        }
+    }
+
+    fn run(
+        &self,
+        task: Task,
+        work: impl FnOnce(&Arc<Job>) -> Result<(&'static str, Option<String>), String> + Send + 'static,
+    ) {
+        if self.active.borrow().is_some() {
+            announce("Stop the current task first.");
+            return;
+        }
+        let prefs = self.preferences();
+        let job = Arc::new(Job {
+            narration: matches!(task, Task::Playback),
+            voice: AtomicU8::new(prefs.voice),
+            music: AtomicU8::new(prefs.music),
+            ..Default::default()
+        });
+        self.active.replace(Some(job.clone()));
+        status(
+            self.label,
+            match task {
+                Task::Playback => "Preparing narration.",
+                Task::Download => "Downloading voices.",
+                Task::Commentary => "Requesting commentary.",
+            },
+        );
+        let running = job.clone();
+        worker::in_background::<Self, _>(
+            self.id,
+            move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&running)))
+                    .unwrap_or_else(|_| Err("Broadcast task failed. Please try again.".into()))
+            },
+            move |ui, result| {
+                if job.stopped() {
+                    return;
+                }
+                ui.active.take();
+                ui.render();
+                match result {
+                    Ok((msg, summary)) => {
+                        if let Some(summary) = summary {
+                            ui.report.borrow_mut().commentary = Some(summary);
+                            ui.render();
+                        }
+                        status(ui.label, msg);
+                    }
+                    Err(e) => status(ui.label, &e),
+                }
+            },
+        );
+    }
+}
 const MUSIC: &[u8] = include_bytes!("../../breaks-in-the-clouds.ogg");
 
-fn play(dir: &Path, text: &str, speaker: &str, job: &Job, music: bool) -> Result<(), String> {
+fn play(dir: &Path, text: &str, speaker: &str, job: &Arc<Job>, id: u64) -> Result<(), String> {
     if !dir.join("model.onnx").is_file() {
         return Err("Download the English voice pack first.".into());
     }
     if job.stopped() {
         return Ok(());
     }
-    let mut engine = Kokoro::load(dir).map_err(|e| e.to_string())?;
-    engine.set_fallback(true).map_err(|e| e.to_string())?;
+    let mut engine = Kokoro::load(dir)
+        .map_err(|_| "Cannot load the English voice pack. Check the installation.")?;
+    engine
+        .set_fallback(true)
+        .map_err(|_| "Could not prepare English pronunciation.")?;
     if job.stopped() {
         return Ok(());
     }
-    let device = DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string())?;
+    let device = aw_audio::output::open_sink()
+        .map_err(|_| "No audio output available. Check your playback device and retry.")?;
     let voice = Player::connect_new(device.mixer());
     let bed = Player::connect_new(device.mixer());
-    if music {
-        use rodio::Source;
-        let source =
-            rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)).map_err(|e| e.to_string())?;
-        bed.set_volume(0.0);
-        bed.append(source.repeat_infinite());
-    }
+    bed.set_volume(0.0);
+    let mut music_loaded = false;
     // Keep only one upcoming phrase in memory. Audio controls remain responsive
     // while Kokoro prepares the next phrase.
     std::thread::scope(|scope| {
@@ -209,33 +362,60 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Job, music: bool) -> Result
                         speaker,
                         duration_scale: 1.0,
                     })
-                    .map_err(|e| e.to_string());
-                if send.send(result).is_err() {
+                    .map_err(|_| {
+                        "Narration failed. Try another voice or read the transcript.".to_owned()
+                    });
+                let failed = result.is_err();
+                if send.send(result).is_err() || failed {
                     break;
                 }
             }
         });
-        let mut intro = if music { 60 } else { 0 };
+        let mut intro = if job.music.load(Ordering::Relaxed) > 0 {
+            60
+        } else {
+            0
+        };
+        let mut first = true;
         let mut ending = false;
         let mut level = 0.0_f32;
         loop {
             if job.stopped() {
                 break;
             }
-            if job.paused.load(Ordering::Acquire) {
-                voice.pause();
-                bed.pause();
+            if !music_loaded && job.music.load(Ordering::Relaxed) > 0 {
+                use rodio::Source;
+                if let Ok(source) = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)) {
+                    bed.append(source.repeat_infinite());
+                }
+                music_loaded = true;
+            }
+            if !job.update_players(&voice, &bed, level) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            bed.play();
-            voice.play();
             if intro > 0 {
                 intro -= 1;
             } else if voice.empty() && !ending {
                 match receive.try_recv() {
                     Ok(result) => {
                         let audio = result?;
+                        if first {
+                            first = false;
+                            let current = job.clone();
+                            worker::post_to::<Broadcast>(id, move |ui| {
+                                if !current.stopped()
+                                    && !current.paused.load(Ordering::Acquire)
+                                    && ui
+                                        .active
+                                        .borrow()
+                                        .as_ref()
+                                        .is_some_and(|a| Arc::ptr_eq(a, &current))
+                                {
+                                    ui.label.set_label("Playing local broadcast.");
+                                }
+                            });
+                        }
                         voice.append(rodio::buffer::SamplesBuffer::new(
                             1.try_into().unwrap(),
                             audio
@@ -257,8 +437,7 @@ fn play(dir: &Path, text: &str, speaker: &str, job: &Job, music: bool) -> Result
                 0.085
             };
             level += (target - level).clamp(if ending { -0.004 } else { -0.022 }, 0.012);
-            bed.set_volume(level);
-            if ending && (!music || level <= 0.001) {
+            if ending && (job.music.load(Ordering::Relaxed) == 0 || level <= 0.001) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -274,8 +453,16 @@ pub(super) fn show() {
     };
     let st = state.borrow();
     let Some(data) = st.current_weather_data.as_ref().filter(|d| {
-        d.current.is_some() || d.forecast.as_ref().is_some_and(|f| !f.periods.is_empty())
+        !super::main_window::window_state(|s| s.all_locations_active)
+            && st.config.current_location.as_ref().is_some_and(|l| {
+                l.name == d.location.name
+                    && l.latitude == d.location.latitude
+                    && l.longitude == d.location.longitude
+            })
+            && (d.current.as_ref().is_some_and(|c| c.has_data())
+                || d.forecast.as_ref().is_some_and(|f| !f.periods.is_empty()))
     }) else {
+        drop(st);
         super::main_window::message_box(
             &w.frame,
             "Load weather for a location first.",
@@ -286,14 +473,31 @@ pub(super) fn show() {
     };
     let name = data.location.name.clone();
     let place = data.location.clone();
-    let report = script(data, &w.current_conditions.get_value());
+    let presentation = aw_core::display::WeatherPresenter::new(&st.config.settings).present(data);
+    let mut forecast = script(data, &super::display::panel_texts(&presentation).current);
+    let offline = st.offline;
+    if offline {
+        forecast.insert_str(0, "Sample weather. Not current conditions.\n\n");
+    }
+    let report = Report {
+        forecast,
+        ..Default::default()
+    };
+    let http = st.http.clone();
+    let prefs = Preferences::read(
+        st.config
+            .settings
+            .extra
+            .get(PREFS)
+            .unwrap_or(&serde_json::Value::Null),
+    );
     let settings = st.config.settings.clone();
     let cache = st.ai_explanation_cache.clone();
     let voices = st.paths.config_dir.join("voices");
     drop(st);
     let dialog = Dialog::builder(&w.frame, &format!("Local Broadcast - {name}"))
         .with_style(DialogStyle::DefaultDialogStyle | DialogStyle::ResizeBorder)
-        .with_size(760, 590)
+        .with_size(760, 660)
         .build();
     let panel = Panel::builder(&dialog).build();
     let s = BoxSizer::builder(Orientation::Vertical).build();
@@ -302,7 +506,7 @@ pub(super) fn show() {
         .build();
     s.add(&title, 0, SizerFlag::Left, 5);
     let transcript = TextCtrl::builder(&panel)
-        .with_value(&report)
+        .with_value(&report.text())
         .with_style(TextCtrlStyle::MultiLine | TextCtrlStyle::ReadOnly | TextCtrlStyle::Rich2)
         .build();
     transcript.set_name("Broadcast transcript");
@@ -315,98 +519,206 @@ pub(super) fn show() {
         .with_choices(VOICES.iter().map(|v| v.0.to_string()).collect())
         .build();
     choice.set_name("English narrator");
-    choice.set_selection(0);
+    choice.set_selection(prefs.narrator as u32);
     s.add(&choice, 0, SizerFlag::Expand | SizerFlag::All, 5);
-    let speech_only = CheckBox::builder(&panel)
-        .with_label("Speech only, no &music")
+    let slider = |name: &str, value: u8| {
+        let title = StaticText::builder(&panel).with_label(name).build();
+        s.add(&title, 0, SizerFlag::Left, 5);
+        let control = Slider::builder(&panel)
+            .with_value(value.into())
+            .with_min_value(0)
+            .with_max_value(100)
+            .build();
+        control.set_name(&name.replace('&', ""));
+        s.add(&control, 0, SizerFlag::Expand | SizerFlag::All, 3);
+        control
+    };
+    let voice = slider("&Voice volume", prefs.voice);
+    let music = slider("Background &music volume (0 for speech only)", prefs.music);
+    let radar_status = StaticText::builder(&panel)
+        .with_label("Checking local radar.")
         .build();
-    s.add(&speech_only, 0, SizerFlag::All, 5);
+    s.add(&radar_status, 0, SizerFlag::Expand | SizerFlag::All, 3);
+    let installed = catalog::installed(&voices).contains(&PACKAGE);
     let label = StaticText::builder(&panel)
-        .with_label("Checking local radar. Play reads the transcript offline.")
+        .with_label(if installed {
+            "Ready. Play reads the transcript offline."
+        } else {
+            "Read the transcript or download English voices to listen."
+        })
         .build();
-    label.set_name("Broadcast status");
-    s.add(&label, 0, SizerFlag::Expand | SizerFlag::All, 5);
-    // Not a Job: the radar check must not block Play, and closing ends it.
-    let closed = Arc::new(AtomicBool::new(false));
-    let open = closed.clone();
-    in_background(
-        move |http| aw_providers::radar::local_report(http, &place, chrono::Utc::now()),
-        move |result| {
-            if open.load(Ordering::Acquire) {
-                return;
+    s.add(&label, 0, SizerFlag::Expand | SizerFlag::All, 3);
+    let id = worker::next_id();
+    let ui = Rc::new(Broadcast {
+        id,
+        report: RefCell::new(report),
+        transcript,
+        label,
+        radar_status,
+        radar: RefCell::default(),
+        active: RefCell::default(),
+        choice,
+        voice,
+        music,
+    });
+    worker::register(id, ui.clone());
+    for slider in [voice, music] {
+        let ui = ui.clone();
+        slider.on_slider(move |_| {
+            let prefs = ui.preferences();
+            if let Some(job) = ui.active.borrow().as_ref() {
+                job.voice.store(prefs.voice, Ordering::Relaxed);
+                job.music.store(prefs.music, Ordering::Relaxed);
             }
-            label.set_label(match result {
-                Ok(Some(radar)) => {
-                    transcript.set_value(&with_radar(&transcript.get_value(), &radar));
-                    "Local radar added. Play reads the transcript offline."
+        });
+    }
+    if offline {
+        radar_status.set_label("Sample mode. Live radar, downloads and AI are off.");
+    } else if !aw_core::is_us_location(&place) {
+        radar_status.set_label("Local radar covers US locations only.");
+    } else {
+        let cancel = Arc::new(AtomicBool::new(false));
+        ui.radar.replace(Some(cancel.clone()));
+        worker::in_background::<Broadcast, _>(
+            id,
+            move || {
+                aw_providers::radar::local_report(
+                    http.as_ref(),
+                    &place,
+                    chrono::Utc::now(),
+                    &cancel,
+                )
+            },
+            move |ui, result| {
+                if ui.radar.take().is_none() {
+                    return;
                 }
-                Ok(None) => "Ready. Local radar covers US locations only.",
-                Err(_) => "Local radar is unavailable right now. Play reads the forecast.",
-            });
-        },
-    );
+                let playing = ui.active.borrow().as_ref().is_some_and(|j| j.narration);
+                let msg = match result {
+                    Ok(Some(radar)) => {
+                        ui.report.borrow_mut().radar = Some(radar);
+                        if playing {
+                            "Radar ready. Replay after stopping to hear it."
+                        } else {
+                            ui.render();
+                            "Local radar added."
+                        }
+                    }
+                    Ok(None) => "Radar unavailable for this location.",
+                    Err(aw_providers::http::HttpError::Json { .. }) => {
+                        "Radar data invalid or out of date. Forecast still available."
+                    }
+                    Err(_) => "Radar request failed. Reopen to retry. Forecast still available.",
+                };
+                if playing {
+                    ui.radar_status.set_label(msg);
+                } else {
+                    status(ui.radar_status, msg);
+                }
+            },
+        );
+    }
     let button = |title: &str| {
         let b = Button::builder(&panel).with_label(title).build();
         s.add(&b, 0, SizerFlag::Expand | SizerFlag::All, 3);
         b
     };
     let dir = voices.join(PACKAGE);
+    let play_ui = ui.clone();
     button("&Play from start").on_click(move |_| {
-        let text = transcript.get_value();
-        let music = !speech_only.is_checked();
-        let speaker = VOICES[choice.get_selection().unwrap_or(0) as usize].1;
+        let prefs = play_ui.preferences();
+        if prefs.voice == 0 && prefs.music == 0 {
+            status(label, "Both volumes are muted. Raise a volume to play.");
+            return;
+        }
+        let text = play_ui.report.borrow().text();
+        let speaker = VOICES[prefs.narrator].1;
         let dir = dir.clone();
-        run(label, transcript, Task::Playback, move |job| {
-            play(&dir, &text, speaker, job, music)?;
+        play_ui.run(Task::Playback, move |job| {
+            play(&dir, &text, speaker, job, id)?;
             Ok(("Broadcast finished.", None))
         });
     });
+    let pause_ui = ui.clone();
     button("Pa&use or resume").on_click(move |_| {
-        ACTIVE.with(|s| {
-            if let Some(job) = s.borrow().as_ref().filter(|j| j.narration) {
-                let was_paused = job.paused.fetch_xor(true, Ordering::AcqRel);
-                status(label, if was_paused { "Resumed." } else { "Paused." });
-            }
-        })
+        let job = pause_ui.active.borrow().clone();
+        if let Some(job) = job.filter(|j| j.narration) {
+            let paused = job.paused.fetch_xor(true, Ordering::AcqRel);
+            status(label, if paused { "Resumed." } else { "Paused." });
+        } else {
+            announce("No narration playing.");
+        }
     });
+    let stop_ui = ui.clone();
     button("&Stop").on_click(move |_| {
-        stop();
-        status(label, "Stop requested.");
+        stop_ui.stop();
+        stop_ui.render();
+        status(label, "Stopped.");
     });
-    button("&Download Kokoro English voices").on_click(move |_| {
+    let download_ui = ui.clone();
+    let mb = catalog::package(PACKAGE).map_or(0, |p| p.download_bytes().div_ceil(1_000_000));
+    let download = button(&format!("&Download Kokoro English voices ({mb} MB)"));
+    download.enable(!offline);
+    download.on_click(move |_| {
         let voices = voices.clone();
-        run(label, transcript, Task::Download, move |job| {
-            catalog::install(PACKAGE, &voices, None, &mut |_, _| {}, &job.stop)?;
+        download_ui.run(Task::Download, move |job| {
+            let mut last = 0;
+            catalog::install(
+                PACKAGE,
+                &voices,
+                None,
+                &mut |done, total| {
+                    let percent = done.saturating_mul(100) / total.max(1);
+                    if percent >= last + 10 {
+                        last = percent;
+                        let running = job.clone();
+                        worker::post_to::<Broadcast>(id, move |ui| {
+                            if ui
+                                .active
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|a| Arc::ptr_eq(a, &running))
+                            {
+                                status(
+                                    ui.label,
+                                    &format!("Downloading voices, {percent} percent."),
+                                );
+                            }
+                        });
+                    }
+                },
+                &job.stop,
+            )
+            .map_err(|_| "Voice download failed. Check connection and disk space, then retry.")?;
             Ok(("Voices installed. Choose Play.", None))
         });
     });
-    button("Send forecast and location to configured &AI for commentary").on_click(move |_| {
+    let ai_ui = ui.clone();
+    let ai = button("Send forecast and location to configured &AI for commentary");
+    ai.enable(!offline);
+    ai.on_click(move |_| {
         if !ai_summary::has_selected_key(&settings) {
             status(label, ai_summary::NOT_CONFIGURED);
             return;
         }
-        let current = transcript.get_value();
-        let report = current
-            .split(COMMENTARY)
-            .next()
-            .unwrap_or(&current)
-            .to_owned();
+        let forecast = ai_ui.report.borrow().forecast.clone();
         let (settings, cache, name) = (settings.clone(), cache.clone(), name.clone());
-        run(label, transcript, Task::Commentary, move |job| {
+        ai_ui.run(Task::Commentary, move |job| {
             let summary = ai_summary::explain_text_product(
                 &settings,
                 cache,
                 false,
-                &report,
+                &forecast,
                 "Local forecast",
                 &name,
                 &|_| {},
                 &job.ai,
-            )?;
-            Ok((
-                "AI commentary added to transcript.",
-                Some(format!("{report}{COMMENTARY}{}", summary.text)),
-            ))
+            )
+            .map_err(|_| "Commentary unavailable. Check AI settings and try again.")?;
+            if summary.text.trim().is_empty() {
+                return Err("AI returned no commentary.".into());
+            }
+            Ok(("AI commentary added to transcript.", Some(summary.text)))
         });
     });
     button("&Close").on_click(move |_| dialog.end_modal(ID_CLOSE));
@@ -422,16 +734,160 @@ pub(super) fn show() {
             e.skip(true);
         }
     });
-    choice.set_focus();
+    transcript.set_insertion_point(0);
+    transcript.set_focus();
     dialog.show_modal();
-    closed.store(true, Ordering::Release);
-    stop();
+    worker::unregister(id);
+    ui.stop();
+    let changed = ui.preferences();
+    if !offline && changed != prefs {
+        let mut st = state.borrow_mut();
+        st.config
+            .settings
+            .extra
+            .insert(PREFS.into(), changed.value());
+        if crate::app::save(&st).is_err() {
+            announce("Broadcast preferences could not be saved.");
+        }
+    }
     dialog.destroy();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_live_levels_and_shared_pause() {
+        let job = Job::default();
+        let (voice, _v) = Player::new();
+        let (bed, _b) = Player::new();
+        job.voice.store(85, Ordering::Relaxed);
+        assert!(job.update_players(&voice, &bed, 0.28));
+        assert_eq!(voice.volume(), 0.85);
+        assert_eq!(bed.volume(), 0.0);
+        job.music.store(50, Ordering::Relaxed);
+        job.paused.store(true, Ordering::Release);
+        assert!(!job.update_players(&voice, &bed, 0.28));
+        assert!(voice.is_paused() && bed.is_paused());
+        job.paused.store(false, Ordering::Release);
+        assert!(job.update_players(&voice, &bed, 0.28));
+        assert!(!voice.is_paused() && !bed.is_paused());
+        assert_eq!(voice.volume(), 0.85);
+        assert_eq!(bed.volume(), 0.14);
+        job.update_players(&voice, &bed, 0.085);
+        assert_eq!(voice.volume(), 0.85);
+        assert_eq!(bed.volume(), 0.0425);
+    }
+
+    #[test]
+    fn preferences_are_bounded_and_do_not_save_weather_or_credentials() {
+        let prefs = Preferences::read(
+            &serde_json::json!({"voice":-3,"music":255,"narrator":"invalid","api_key":"secret"}),
+        );
+        assert_eq!(
+            prefs.value(),
+            serde_json::json!({"voice":90,"music":0,"narrator":"af_heart"})
+        );
+        for narrator in 0..VOICES.len() {
+            let chosen = Preferences {
+                narrator,
+                voice: 75,
+                music: 18,
+            };
+            assert_eq!(Preferences::read(&chosen.value()), chosen);
+        }
+    }
+
+    #[test]
+    fn preferences_round_trip_through_real_config_without_touching_other_audio() {
+        use aw_core::settings::AppConfig;
+        let mut config = AppConfig::from_json(
+            r#"{"settings":{"audio_output_device":"chosen","future_flag":true}}"#,
+        )
+        .unwrap();
+        let prefs = Preferences {
+            narrator: 3,
+            voice: 44,
+            music: 20,
+        };
+        config.settings.extra.insert(PREFS.into(), prefs.value());
+        let restored = AppConfig::from_json(&config.to_json().unwrap())
+            .unwrap()
+            .settings;
+        assert_eq!(Preferences::read(&restored.extra[PREFS]), prefs);
+        assert_eq!(restored.audio_output_device, "chosen");
+        assert_eq!(restored.extra["future_flag"], true);
+    }
+
+    #[test]
+    fn commentary_and_radar_complete_independently() {
+        let mut report = Report {
+            forecast: "Today. Sunny.".into(),
+            ..Default::default()
+        };
+        let playing = report.text();
+        report.radar = Some("Recent scans.".into());
+        report.commentary = Some("First.".into());
+        report.commentary = Some("Second.".into());
+        assert_eq!(playing, format!("Today. Sunny.\n\n{CLOSING}"));
+        assert_eq!(
+            report.text(),
+            format!("Today. Sunny.\n\nRecent scans.\n\n{CLOSING}{COMMENTARY}Second.")
+        );
+    }
+
+    #[test]
+    fn forecast_names_sources_and_skips_expired_periods() {
+        use aw_core::model::{Forecast, ForecastPeriod, PyTimestamp, SourceAttribution};
+        let mut data = WeatherData::new(aw_core::Location::new("Home", 40., -90.));
+        data.source_attribution = Some(SourceAttribution {
+            contributing_sources: ["NWS".to_string()].into(),
+            ..Default::default()
+        });
+        data.forecast = Some(Forecast {
+            generated_at: Some(PyTimestamp::Aware(
+                "2020-03-01T03:00:00-05:00".parse().unwrap(),
+            )),
+            periods: vec![
+                ForecastPeriod {
+                    name: "Past".into(),
+                    short_forecast: Some("Snow".into()),
+                    end_time: Some("2020-03-01T09:00:00Z".parse().unwrap()),
+                    ..Default::default()
+                },
+                ForecastPeriod {
+                    name: "Today".into(),
+                    temperature: Some(60.),
+                    temperature_unit: "F".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let text = script(&data, "");
+        assert!(
+            text.contains("NWS")
+                && text.contains("08:00 UTC")
+                && text.contains("60 degrees F")
+                && !text.contains("Snow"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn no_pack_is_actionable_without_opening_audio_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = play(
+            dir.path(),
+            "Forecast",
+            "af_heart",
+            &Arc::new(Job::default()),
+            0,
+        )
+        .unwrap_err();
+        assert!(error.contains("Download"));
+    }
+
     #[test]
     fn embedded_music_decodes() {
         let mut source = rodio::Decoder::try_from(std::io::Cursor::new(MUSIC)).unwrap();
@@ -475,8 +931,13 @@ mod tests {
     #[test]
     fn radar_goes_before_sign_off_and_keeps_commentary() {
         let data = WeatherData::new(aw_core::Location::new("Salem", 44.9, -123.0));
-        let t = format!("{}{COMMENTARY}Breezy.", script(&data, ""));
-        let t = with_radar(&t, "Local radar. Quiet.");
+        let mut report = Report {
+            forecast: script(&data, ""),
+            commentary: Some("Breezy.".into()),
+            ..Default::default()
+        };
+        report.radar = Some("Local radar. Quiet.".into());
+        let t = report.text();
         assert!(t.contains(&format!(
             "Local radar. Quiet.\n\n{CLOSING}{COMMENTARY}Breezy."
         )));
