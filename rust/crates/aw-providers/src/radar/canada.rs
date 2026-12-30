@@ -219,7 +219,7 @@ pub fn reach(place: &Location) -> Reach {
     let canadian = match place.country_code.as_deref().filter(|c| !c.is_empty()) {
         Some(code) => code.eq_ignore_ascii_case("CA"),
         None => {
-            !aw_core::is_us_location(place)
+            !super::shared::is_us(place)
                 && (41.6..84.).contains(&place.latitude)
                 && (-141.5..-52.).contains(&place.longitude)
         }
@@ -228,7 +228,7 @@ pub fn reach(place: &Location) -> Reach {
         // NOAA MRMS covers the contiguous US directly. ECCC's composite also
         // takes in MRMS's Alaska and Hawaii domains, which the CONUS MRMS
         // provider doesn't read, so offer those as edge coverage.
-        if aw_core::is_us_location(place) && place.longitude < -130. {
+        if super::shared::is_us(place) && place.longitude < -130. {
             Reach::Edge
         } else {
             Reach::Outside
@@ -1098,6 +1098,15 @@ mod tests {
         nyc.country_code = Some("US".into());
         assert_eq!(reach(&nyc), Reach::Outside);
         assert_eq!(reach(&Location::new("Paris", 48.85, 2.35)), Reach::Outside);
+        // No country code: Michigan is US even north of 43 degrees.
+        assert_eq!(
+            reach(&Location::new("Grayling", 44.465, -85.055)),
+            Reach::Outside
+        );
+        assert_eq!(
+            reach(&Location::new("Ottawa", 45.42, -75.70)),
+            Reach::Covered
+        );
         for (name, lat, lon) in [("Anchorage", 61.22, -149.9), ("Honolulu", 21.31, -157.86)] {
             let mut l = Location::new(name, lat, lon);
             l.country_code = Some("US".into());
