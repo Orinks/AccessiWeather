@@ -155,8 +155,14 @@ fn list(ctx: &ScanContext<'_>, url: &str) -> Result<Vec<String>, Failure> {
     let xml = ctx
         .http
         .get_binary(url, LIST_LIMIT)
-        .map_err(|e| Failure::Unavailable(format!("Radar listing failed: {e}")))?;
+        .map_err(download_failed)?;
     Ok(keys(&String::from_utf8_lossy(&xml)))
+}
+
+/// URLs go to the log, not to the words a user hears.
+fn download_failed(e: crate::http::HttpError) -> Failure {
+    tracing::warn!("NEXRAD Level II download failed: {e}");
+    Failure::Unavailable("Radar data could not be downloaded.".into())
 }
 
 fn keys(xml: &str) -> Vec<String> {
@@ -250,7 +256,7 @@ impl Level2 {
                     let chunk = ctx
                         .http
                         .get_binary(&format!("{CHUNKS}/{name}"), CHUNK_LIMIT)
-                        .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))?;
+                        .map_err(download_failed)?;
                     if all.len() + chunk.len() > MAX_LIVE_BYTES {
                         break;
                     }
