@@ -18,3 +18,30 @@ The second NOAA US government fixture is a separate MRMS radar precipitation rat
 Download and extract the [national place file](https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/2024_Gaz_place_national.zip) or use the [archived Census text file](https://github.com/mrinaalr/CaseLinker/blob/710c9bcebf16661fab26a1e952fcc6fe49351894/data/gazetteer/2024_Gaz_place_national.txt). The generator checks the uncompressed SHA-256, `ba197a3c0cef828d47981ed7435d820d040d3199bf39a719cd9b11412c59afa6`.
 
 From `rust/`, run `cargo xtask radar-places /path/to/2024_Gaz_place_national.txt` and then `cargo test --workspace radar`. The generator removes at most one exact suffix from `NAME` when the Census legal/statistical area description (`LSAD`) calls for it. For example, `Kansas City city` (25) becomes `Kansas City`. `Carson City` (00) stays unchanged.
+
+### Canadian places
+
+`crates/aw-providers/src/radar/ca-places-naturalearth.json.gz` holds the 255 Canadian records (`adm0_a3` CAN) of the public-domain [Natural Earth](https://www.naturalearthdata.com/) 10m populated places, from `geojson/ne_10m_populated_places_simple.geojson` in nvkelso/natural-earth-vector at commit ca96624a56bd078437bca8184e78163e5039ad19 (SHA-256 `fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f`). Each record keeps `name`, `latitude` and `longitude` rounded to four decimals, grouped by `adm1name`. This is far sparser than the US file, so many Canadian echoes have no landmark. A denser source (Statistics Canada population centres or the Canadian Geographical Names Database) needs a host that is blocked from the build container.
+
+To regenerate, run this with the GeoJSON path:
+
+```python
+import gzip, io, json, sys, collections
+d = json.load(open(sys.argv[1]))
+out = collections.defaultdict(list)
+for f in d["features"]:
+    p = f["properties"]
+    if p.get("adm0_a3") == "CAN":
+        out[p["adm1name"]].append([p["name"], round(p["latitude"], 4), round(p["longitude"], 4)])
+for v in out.values():
+    v.sort()
+data = json.dumps({"places": dict(sorted(out.items()))}, ensure_ascii=False, separators=(",", ":")).encode()
+buf = io.BytesIO()
+with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as g:
+    g.write(data)
+open("ca-places-naturalearth.json.gz", "wb").write(buf.getvalue())
+```
+
+### Environment Canada radar tests
+
+Every grid in `radar/canada.rs` tests is synthetic, written by `geotiff::testing`. No real ECCC file has been decoded yet: geo.weather.gc.ca and dd.weather.gc.ca were blocked from the build container on 2026-12-29.

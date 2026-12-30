@@ -38,6 +38,7 @@ use super::shared::{
 use super::{bearing, distance, DateTime, Location, Utc, RADIUS_MILES};
 use chrono::{Duration, DurationRound, Timelike};
 use geotiff::GeoTiff;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 pub const GEOMET: &str = "https://geo.weather.gc.ca/geomet";
 pub const DATAMART: &str = "https://dd.weather.gc.ca";
@@ -344,6 +345,53 @@ impl Window {
     }
 }
 
+/// Canadian reference places from Natural Earth 10m populated places
+/// (public domain), 255 towns and cities. Far sparser than the US Census
+/// gazetteer, so many echoes get no landmark.
+#[derive(Default, serde::Deserialize)]
+struct Gazetteer {
+    places: BTreeMap<String, Vec<(String, f64, f64)>>,
+}
+static PLACES: LazyLock<Gazetteer> = LazyLock::new(|| {
+    let bytes = include_bytes!("ca-places-naturalearth.json.gz");
+    serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).unwrap_or_default()
+});
+/// A town is named only when it is this close to the echo's nearest edge.
+const LANDMARK_KM: f64 = 20.;
+
+/// "about 8 kilometres from Barrie, Ontario", for the point `km` toward
+/// `bearing_deg` from the place. Offline; nothing is sent anywhere.
+pub fn landmark(place: &Location, km: f64, bearing_deg: f64) -> Option<String> {
+    let r = 6371.0088;
+    let (lat1, lon1) = (place.latitude.to_radians(), place.longitude.to_radians());
+    let (a, b) = (km / r, bearing_deg.to_radians());
+    let lat2 = (lat1.sin() * a.cos() + lat1.cos() * a.sin() * b.cos()).asin();
+    let lon2 = lon1 + (b.sin() * a.sin() * lat1.cos()).atan2(a.cos() - lat1.sin() * lat2.sin());
+    let (lat, lon) = (lat2.to_degrees(), lon2.to_degrees());
+    PLACES
+        .places
+        .iter()
+        .flat_map(|(province, towns)| towns.iter().map(move |t| (province, t)))
+        .filter(|(_, (_, tlat, _))| (tlat - lat).abs() < 0.3)
+        .map(|(province, (name, tlat, tlon))| {
+            (
+                distance(lat, lon, *tlat, *tlon) * KM_PER_MILE,
+                name,
+                province,
+            )
+        })
+        .filter(|(d, _, _)| *d <= LANDMARK_KM)
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(d, name, province)| {
+            let d = match d.round() as i64 {
+                0 => "less than a kilometre".to_string(),
+                1 => "about 1 kilometre".to_string(),
+                n => format!("about {n} kilometres"),
+            };
+            format!("{d} from {name}, {province}")
+        })
+}
+
 /// A connected echo before conversion to the shared [`Echo`].
 #[derive(Debug, Clone)]
 pub struct Area {
@@ -537,10 +585,16 @@ fn report(
         place,
         radius_km,
     )?;
-    Ok(to_report(&d, at, fresh, radius_km))
+    Ok(to_report(&d, place, at, fresh, radius_km))
 }
 
-pub fn to_report(d: &Decoded, at: DateTime<Utc>, fresh: Freshness, radius_km: f64) -> Report {
+pub fn to_report(
+    d: &Decoded,
+    place: &Location,
+    at: DateTime<Utc>,
+    fresh: Freshness,
+    radius_km: f64,
+) -> Report {
     let mut caps = capabilities();
     caps.precipitation_type = d.typed;
     let mut notes = Vec::new();
@@ -566,7 +620,7 @@ pub fn to_report(d: &Decoded, at: DateTime<Utc>, fresh: Freshness, radius_km: f6
             bearing_deg: a.bearing_deg,
             farthest_km: a.farthest_km,
             points: a.cells,
-            landmark: None,
+            landmark: landmark(place, a.nearest_km, a.bearing_deg),
             rate: match a.kind {
                 PrecipKind::Snow => a.peak_snow_cm_hr.map(|peak| Rate {
                     peak,
@@ -744,7 +798,7 @@ mod tests {
         assert!((49.0..52.0).contains(&snow_area.nearest_km));
 
         let at: DateTime<Utc> = "2026-12-29T23:30:00Z".parse().unwrap();
-        let r = to_report(&d, at, Freshness::Archived, radius);
+        let r = to_report(&d, &p, at, Freshness::Archived, radius);
         let text = describe(&r, &p, Units::Metric, false);
         assert!(
             text.starts_with("Archived Environment Canada radar scan"),
@@ -799,9 +853,24 @@ mod tests {
         assert!(!d.typed);
         assert!(d.areas.iter().all(|a| a.kind == PrecipKind::Precipitation));
         assert!(d.areas.iter().all(|a| a.peak_rain_mm_hr.is_none()));
-        let r = to_report(&d, Utc::now(), Freshness::Live { age_minutes: 9 }, 97.);
+        let r = to_report(&d, &p, Utc::now(), Freshness::Live { age_minutes: 9 }, 97.);
         assert!(!r.capabilities.precipitation_type);
         assert!(r.notes.iter().any(|n| n.contains("type unavailable")));
+    }
+
+    #[test]
+    fn landmarks_come_from_the_bundled_canadian_places() {
+        let p = toronto();
+        // About 50 km north-northwest of Toronto is about 25 km short of Barrie.
+        assert_eq!(
+            landmark(&p, 0.5, 0.),
+            Some("about 6 kilometres from Toronto, Ontario".into())
+        );
+        let barrie = landmark(&p, 80., 340.).unwrap();
+        assert!(barrie.ends_with("from Barrie, Ontario"), "{barrie}");
+        // Open water, nothing within 20 km.
+        assert_eq!(landmark(&p, 60., 150.), None);
+        assert!(PLACES.places.values().map(Vec::len).sum::<usize>() > 200);
     }
 
     #[test]
