@@ -99,7 +99,7 @@ pub fn local_scan(
     now: DateTime<Utc>,
     cancel: &AtomicBool,
 ) -> Result<Option<Scan>, HttpError> {
-    if !location.valid_coordinates() || !aw_core::is_us_location(location) {
+    if !location.valid_coordinates() || !shared::is_us(location) {
         return Ok(None);
     }
     let request = HttpRequest::new(STORM_ATTRIBUTES_URL)

@@ -276,7 +276,7 @@ pub fn fetch(
     place: &Location,
     cancel: &AtomicBool,
 ) -> Result<Mosaic, &'static str> {
-    if !aw_core::is_us_location(place)
+    if !super::shared::is_us(place)
         || !(20.0..55.).contains(&place.latitude)
         || !(-130.0..-60.).contains(&place.longitude)
     {

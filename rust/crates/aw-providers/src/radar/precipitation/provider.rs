@@ -106,7 +106,7 @@ impl RadarProvider for Mrms {
     }
     fn reach(&self, place: &Location) -> Reach {
         if !place.valid_coordinates()
-            || !aw_core::is_us_location(place)
+            || !super::super::shared::is_us(place)
             || !(20.0..55.).contains(&place.latitude)
             || !(-130.0..-60.).contains(&place.longitude)
         {
@@ -485,6 +485,13 @@ mod tests {
         assert_eq!(Mrms.scan(&ctx, &place), Err(Failure::Cancelled));
         let toronto = Location::new("Toronto", 43.65, -79.38);
         assert_eq!(Mrms.reach(&toronto), Reach::Outside);
+        // No country code: northern Michigan is still the US, Toronto isn't.
+        let michigan = Location::new("Grayling", 44.465, -85.055);
+        assert_eq!(Mrms.reach(&michigan), Reach::Covered);
+        assert_eq!(
+            Mrms.reach(&Location::new("Toronto", 43.65, -79.38)),
+            Reach::Outside
+        );
         assert!(http.0.lock().unwrap().is_empty());
         assert_eq!(
             Mrms.reach(&Location::new("New York", 40.71, -74.01)),

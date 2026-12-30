@@ -454,6 +454,95 @@ impl ScanCache {
     }
 }
 
+/// Canada's side of the border from Lake of the Woods to New Brunswick,
+/// closed along 49.5 N. Rough (a few kilometers), for places without a
+/// country code only.
+const CANADA_EAST: [(f64, f64); 52] = [
+    (-95.15, 49.0),
+    (-94.6, 48.72),
+    (-93.8, 48.52),
+    (-93.4, 48.625),
+    (-92.6, 48.45),
+    (-92.0, 48.3),
+    (-91.4, 48.07),
+    (-90.8, 48.2),
+    (-89.6, 48.0),
+    (-88.4, 48.3),
+    (-86.5, 47.6),
+    (-84.85, 46.9),
+    (-84.5, 46.5),
+    (-84.1, 46.25),
+    (-83.6, 46.1),
+    (-83.5, 45.95),
+    (-82.5, 45.3),
+    (-82.15, 43.6),
+    (-82.42, 43.0),
+    (-82.5, 42.65),
+    (-82.6, 42.55),
+    (-82.9, 42.35),
+    (-83.07, 42.31),
+    (-83.11, 42.2),
+    (-83.13, 42.05),
+    (-82.7, 41.68),
+    (-81.25, 42.2),
+    (-80.1, 42.4),
+    (-79.75, 42.5),
+    (-78.92, 42.9),
+    (-79.05, 43.08),
+    (-79.06, 43.26),
+    (-78.7, 43.6),
+    (-77.0, 43.6),
+    (-76.3, 44.2),
+    (-75.8, 44.4),
+    (-75.3, 44.85),
+    (-74.75, 45.0),
+    (-71.5, 45.0),
+    (-71.1, 45.3),
+    (-70.8, 45.4),
+    (-70.25, 45.95),
+    (-70.0, 46.7),
+    (-69.25, 47.45),
+    (-68.3, 47.35),
+    (-67.8, 47.07),
+    (-67.78, 45.7),
+    (-67.45, 45.4),
+    (-67.2, 45.15),
+    (-66.95, 44.8),
+    (-66.0, 44.6),
+    (-66.0, 49.5),
+];
+
+fn in_canada_east(lat: f64, lon: f64) -> bool {
+    let mut ring: Vec<(f64, f64)> = CANADA_EAST.to_vec();
+    ring.push((-95.15, 49.5));
+    let mut inside = false;
+    let mut j = ring.len() - 1;
+    for i in 0..ring.len() {
+        let ((xi, yi), (xj, yj)) = (ring[i], ring[j]);
+        if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Whether `place` is in the US, for picking a radar source and units.
+/// A country code decides. Without one, `aw_core::is_us_location` is used,
+/// except across the eastern border strip, where it calls everything north
+/// of 43 N Canadian (all of northern Michigan, New York and New England);
+/// there a rough border polygon decides instead.
+pub fn is_us(place: &Location) -> bool {
+    if let Some(code) = place.country_code.as_deref().filter(|c| !c.is_empty()) {
+        return code.eq_ignore_ascii_case("US");
+    }
+    let (lat, lon) = (place.latitude, place.longitude);
+    if (41.5..49.5).contains(&lat) && (-95.15..-66.0).contains(&lon) {
+        return !in_canada_east(lat, lon);
+    }
+    aw_core::is_us_location(place)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Units {
     Imperial,
@@ -462,7 +551,7 @@ pub enum Units {
 
 impl Units {
     pub fn for_place(place: &Location) -> Self {
-        if aw_core::is_us_location(place) {
+        if is_us(place) {
             Units::Imperial
         } else {
             Units::Metric
@@ -978,6 +1067,49 @@ mod tests {
         assert!(cache
             .get_or_fetch("err", true, || Err(Failure::Cancelled))
             .is_err());
+    }
+
+    #[test]
+    fn border_places_without_a_country_code() {
+        let us = [
+            ("Traverse City", 44.76, -85.62),
+            ("Grayling fixture", 44.465, -85.055),
+            ("Marquette", 46.54, -87.39),
+            ("Duluth", 46.78, -92.1),
+            ("International Falls", 48.6, -93.41),
+            ("Buffalo", 42.89, -78.88),
+            ("Detroit", 42.33, -83.05),
+            ("Syracuse", 43.05, -76.15),
+            ("Burlington", 44.48, -73.21),
+            ("Bangor", 44.8, -68.77),
+            ("Presque Isle", 46.68, -68.0),
+            ("Minneapolis", 44.98, -93.27),
+            ("Green Bay", 44.51, -88.01),
+        ];
+        let canada = [
+            ("Toronto", 43.65, -79.38),
+            ("Ottawa", 45.42, -75.7),
+            ("Montreal", 45.5, -73.57),
+            ("Thunder Bay", 48.38, -89.25),
+            ("London ON", 42.98, -81.25),
+            ("Sudbury", 46.49, -80.99),
+            ("Quebec City", 46.81, -71.21),
+            ("Fredericton", 45.96, -66.64),
+            ("Kingston", 44.23, -76.48),
+            ("Kenora", 49.77, -94.49),
+        ];
+        for (name, lat, lon) in us {
+            assert!(is_us(&Location::new(name, lat, lon)), "{name}");
+        }
+        for (name, lat, lon) in canada {
+            assert!(!is_us(&Location::new(name, lat, lon)), "{name}");
+        }
+        let coded = Location::new("Coded", 44.465, -85.055).with_country("CA");
+        assert!(!is_us(&coded));
+        assert_eq!(
+            Units::for_place(&Location::new("x", 44.465, -85.055)),
+            Units::Imperial
+        );
     }
 
     #[test]
