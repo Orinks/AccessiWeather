@@ -31,10 +31,7 @@ fn image(bytes: &[u8]) -> Result<Vec<Pixel>, Failure> {
     }
     let mut rgba = vec![0; SIDE * SIDE * 4];
     reader.next_frame(&mut rgba).map_err(|_| invalid())?;
-    Ok(rgba
-        .chunks_exact(4)
-        .map(|p| [p[0], p[1], p[2], p[3]])
-        .collect())
+    Ok(rgba.as_chunks::<4>().0.to_vec())
 }
 
 // SfcPrecipType_Dis. Only exact opaque colors confirmed by numeric
@@ -206,7 +203,7 @@ fn analyse(
             for &id in &e.footprint {
                 let p = position(place, id as usize);
                 let sector = ((p.1 + 22.5) / 45.) as usize % 8;
-                if sector % 2 == 0 {
+                if sector.is_multiple_of(2) {
                     sectors[sector / 2] = sectors[sector / 2].max(p.0);
                 }
                 if p.0 > far.0 {
