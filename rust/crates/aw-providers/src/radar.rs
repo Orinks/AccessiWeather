@@ -6,13 +6,17 @@
 
 mod places;
 pub use places::add_landmarks;
+pub mod canada;
 pub mod precipitation;
 pub mod shared;
 
 /// Every precipitation radar source, in preference order. `shared::select`
 /// picks the first that covers a place. Add new providers here.
 pub fn providers() -> Vec<Box<dyn shared::RadarProvider>> {
-    vec![Box::new(precipitation::provider::Mrms)]
+    vec![
+        Box::new(precipitation::provider::Mrms),
+        Box::new(canada::Eccc),
+    ]
 }
 use aw_core::model::Location;
 use chrono::{DateTime, Utc};

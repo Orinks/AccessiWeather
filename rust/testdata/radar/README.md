@@ -32,3 +32,30 @@ At the Michigan point the 18:44 rate is 1.9 millimeters per hour and the radar q
 | MRMS_PrecipFlag_00.00_20260715-210000.grib2.gz | dc81ad36a920ee640bc0144927bf2ac857440413fb2d425c56ec7686ee083cd5 |
 
 At 21:00 the app reports rain about 2 miles north-northwest, moving east-southeast at about 10 miles per hour, with the edge possibly passing near the point about 15 minutes after the scan. In the bucket's later scans, which aren't committed here, the nearest rain pixel was 2.9 km away at 21:00 and 1.5 km away from 21:08 to 21:20, just north of the point, and 2.2 km away at 21:24. The point itself stayed dry.
+
+### Canadian places
+
+`crates/aw-providers/src/radar/ca-places-naturalearth.json.gz` holds the 255 Canadian records (`adm0_a3` CAN) of the public-domain [Natural Earth](https://www.naturalearthdata.com/) 10m populated places, from `geojson/ne_10m_populated_places_simple.geojson` in nvkelso/natural-earth-vector at commit ca96624a56bd078437bca8184e78163e5039ad19 (SHA-256 `fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f`). Each record keeps `name`, `latitude` and `longitude` rounded to four decimals, grouped by `adm1name`. This is far sparser than the US file, so many Canadian echoes have no landmark. A denser source (Statistics Canada population centres or the Canadian Geographical Names Database) needs a host that is blocked from the build container.
+
+To regenerate, run this with the GeoJSON path:
+
+```python
+import gzip, io, json, sys, collections
+d = json.load(open(sys.argv[1]))
+out = collections.defaultdict(list)
+for f in d["features"]:
+    p = f["properties"]
+    if p.get("adm0_a3") == "CAN":
+        out[p["adm1name"]].append([p["name"], round(p["latitude"], 4), round(p["longitude"], 4)])
+for v in out.values():
+    v.sort()
+data = json.dumps({"places": dict(sorted(out.items()))}, ensure_ascii=False, separators=(",", ":")).encode()
+buf = io.BytesIO()
+with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as g:
+    g.write(data)
+open("ca-places-naturalearth.json.gz", "wb").write(buf.getvalue())
+```
+
+### Environment Canada radar tests
+
+Every grid in `radar/canada.rs` tests is synthetic, written by `geotiff::testing`. No real ECCC file has been decoded yet: geo.weather.gc.ca and dd.weather.gc.ca were blocked from the build container on 2026-12-29.
