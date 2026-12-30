@@ -54,20 +54,18 @@ pub(super) fn load(
                 Err(_) => Err("Storm tracking could not be reached.".into()),
             }
         };
-        let precipitation = grid
-            .join()
-            .unwrap_or_else(|_| Err("Precipitation radar unavailable.".into()));
+        let precipitation = grid.join().unwrap_or_else(|_| {
+            Err(shared::Failure::Unavailable(
+                "Precipitation radar unavailable.".into(),
+            ))
+        });
         if !cancel.load(Ordering::Acquire) {
             radar::add_landmarks(place, storms.as_mut().ok(), None);
         }
         let doppler = velocity
             .join()
             .unwrap_or_else(|_| Err("Doppler velocity unavailable.".into()));
-        Snapshot {
-            storms,
-            precipitation,
-            doppler,
-        }
+        Snapshot::from_layers(storms, precipitation, doppler)
     })
 }
 
@@ -110,17 +108,16 @@ fn precipitation(
     clock: Clock,
     cache: &ScanCache,
     cancel: &AtomicBool,
-) -> Layer<Report> {
+) -> Result<Report, shared::Failure> {
     let providers = radar::providers();
-    let provider = shared::select(&providers, place)
-        .ok_or_else(|| shared::Failure::OutsideCoverage.sentence())?;
+    let provider = shared::select(&providers, place).ok_or(shared::Failure::OutsideCoverage)?;
     let ctx = ScanContext {
         http,
         clock,
         cancel,
         cache,
     };
-    provider.scan(&ctx, place).map_err(|e| e.sentence())
+    provider.scan(&ctx, place)
 }
 
 /// When a report stops being shown, by the source's own age limit.
@@ -636,23 +633,11 @@ pub(super) fn show() {
     let view = ui.clone();
     expiry.on_tick(move |_| {
         let now = view.access.clock.now();
-        let mut changed = false;
-        if let Some(s) = view.last.borrow_mut().as_mut() {
-            if s.storms
-                .as_ref()
-                .is_ok_and(|scan| now - scan.checked >= chrono::Duration::minutes(15))
-            {
-                s.storms = Err("Storm snapshot expired. Refresh radar.".into());
-                changed = true;
-            }
-            if s.precipitation
-                .as_ref()
-                .is_ok_and(|report| expired(report, now))
-            {
-                s.precipitation = Err("Precipitation scan expired. Refresh radar.".into());
-                changed = true;
-            }
-        }
+        let changed = view
+            .last
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|snapshot| snapshot.expire_layers(now));
         if changed {
             view.render();
         }
@@ -678,7 +663,10 @@ impl Snapshot {
         twelve: bool,
         clock: Clock,
     ) -> (DateTime<Utc>, String, &'static str) {
-        let mut time = clock.now();
+        let now = clock.now();
+        let mut time = now;
+        // A scan can reach its age limit while the other layers load.
+        let doppler = self.doppler.as_ref().ok().filter(|r| !expired(r, now));
         let mut text = match &self.storms {
             Ok(scan) => {
                 time = time.min(scan.checked);
@@ -687,10 +675,12 @@ impl Snapshot {
             Err(e) => format!("Local radar. {e} Check official alerts for warnings."),
         };
         text += "\n";
-        let msg = match (&self.storms, &self.precipitation) {
-            (Ok(_), Ok(_)) => "Local radar added.",
-            (Err(_), Err(_)) => "Radar unavailable. Forecast still available.",
-            (Err(_), Ok(_)) if clock.is_archived() => "Archived radar replay added.",
+        let msg = match (&self.storms, &self.precipitation, doppler) {
+            (Ok(_), Ok(_), _) => "Local radar added.",
+            (Err(_), Err(_), None) => "Radar unavailable. Forecast still available.",
+            (Err(_), Err(_), Some(_)) if clock.is_archived() => "Archived Doppler replay only.",
+            (Err(_), Err(_), Some(_)) => "Partial radar data. Doppler only.",
+            (Err(_), Ok(_), _) if clock.is_archived() => "Archived radar replay added.",
             _ => "Partial radar data. Check Local Radar for details.",
         };
         match &self.precipitation {
@@ -700,14 +690,58 @@ impl Snapshot {
             }
             Err(e) => text += e,
         }
-        // Doppler adds to the precipitation layer; when it is missing the
-        // segment says nothing about it rather than repeat a failure.
-        if let Ok(report) = &self.doppler {
+        if let Some(report) = doppler {
             time = time.min(report.scanned);
             text += "\n";
             text += &shared::describe(report, place, Units::for_place(place), twelve);
         }
         (time, text, msg)
+    }
+
+    /// Scope a failed map download to its layer in both the overview and the
+    /// broadcast. A general radar failure would contradict the Doppler scan.
+    fn from_layers(
+        storms: Layer<Scan>,
+        precipitation: Result<Report, shared::Failure>,
+        doppler: Layer<Report>,
+    ) -> Self {
+        let precipitation = precipitation.map_err(|failure| match failure {
+            shared::Failure::Unavailable(_) if doppler.is_ok() => {
+                "The precipitation map is unavailable.".into()
+            }
+            shared::Failure::Stale { .. } if doppler.is_ok() => {
+                "The precipitation map is out of date.".into()
+            }
+            other => other.sentence(),
+        });
+        Self {
+            storms,
+            precipitation,
+            doppler,
+        }
+    }
+
+    /// True only when a layer crossed its age limit and the view needs a redraw.
+    fn expire_layers(&mut self, now: DateTime<Utc>) -> bool {
+        let mut changed = false;
+        if self
+            .storms
+            .as_ref()
+            .is_ok_and(|scan| now - scan.checked >= chrono::Duration::minutes(15))
+        {
+            self.storms = Err("Storm snapshot expired. Refresh radar.".into());
+            changed = true;
+        }
+        for (layer, name) in [
+            (&mut self.precipitation, "Precipitation"),
+            (&mut self.doppler, "Doppler"),
+        ] {
+            if layer.as_ref().is_ok_and(|report| expired(report, now)) {
+                *layer = Err(format!("{name} scan expired. Refresh radar."));
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -809,8 +843,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn broadcast_adds_doppler_after_precipitation_and_skips_it_when_missing() {
+    fn battle_creek_doppler() -> (Location, Report) {
         use aw_providers::nexrad_level2::{decode, provider};
         let bytes = include_bytes!(
             "../../../../testdata/radar/level2/KGRR20240508_000303_V06_doppler05.ar2"
@@ -820,6 +853,95 @@ mod tests {
         place.timezone = Some("America/Detroit".into());
         let at: DateTime<Utc> = "2024-05-08T00:05:00Z".parse().unwrap();
         let report = provider::build_report(&volume, &place, Clock::Archived(at)).unwrap();
+        (place, report)
+    }
+
+    #[test]
+    fn idle_doppler_only_expires_on_the_first_tick_at_its_limit() {
+        let (place, report) = battle_creek_doppler();
+        let limit = report.scanned + chrono::Duration::minutes(15);
+        let mut snapshot = Snapshot::from_layers(
+            Err("Storm tracking unavailable.".into()),
+            Err(shared::Failure::Stale {
+                scanned: report.scanned - chrono::Duration::minutes(5),
+            }),
+            Ok(report),
+        );
+        assert_eq!(
+            snapshot.precipitation.as_ref().unwrap_err(),
+            "The precipitation map is out of date."
+        );
+        assert!(!snapshot.expire_layers(limit - chrono::Duration::seconds(1)));
+        assert_eq!(snapshot.doppler.as_ref().unwrap().echoes.len(), 1);
+        assert!(snapshot.expire_layers(limit));
+        assert!(snapshot.doppler.as_ref().unwrap_err().contains("expired"));
+        let later = limit + chrono::Duration::seconds(30);
+        assert!(!snapshot.expire_layers(later));
+        let (_, text, status) = snapshot.broadcast(&place, true, Clock::Archived(later));
+        assert!(status.contains("unavailable"));
+        assert!(!text.contains("KGRR") && !text.contains("No precipitation"));
+    }
+
+    #[test]
+    fn idle_layers_expire_independently_in_scan_order() {
+        let (_, report) = battle_creek_doppler();
+        let at = report.scanned;
+        let mut snapshot = sample();
+        snapshot.storms.as_mut().unwrap().checked = at + chrono::Duration::minutes(5);
+        snapshot.precipitation.as_mut().unwrap().scanned = at + chrono::Duration::minutes(3);
+        snapshot.doppler = Ok(report);
+        assert!(snapshot.expire_layers(at + chrono::Duration::minutes(16)));
+        assert!(snapshot.doppler.is_err());
+        assert!(snapshot.storms.is_ok() && snapshot.precipitation.is_ok());
+        assert!(snapshot.expire_layers(at + chrono::Duration::minutes(18)));
+        assert!(snapshot.precipitation.is_err() && snapshot.storms.is_ok());
+        assert!(snapshot.expire_layers(at + chrono::Duration::minutes(20)));
+        assert!(snapshot.storms.is_err());
+    }
+
+    #[test]
+    fn doppler_only_broadcast_reports_partial_coverage_and_skips_expired_velocity() {
+        let (place, report) = battle_creek_doppler();
+        let at = report.scanned;
+        let mut snapshot = Snapshot::from_layers(
+            Err("Storm tracking unavailable.".into()),
+            Err(shared::Failure::Unavailable(
+                "Radar data could not be downloaded.".into(),
+            )),
+            Ok(report),
+        );
+        let (time, text, status) = snapshot.broadcast(&place, true, Clock::Archived(at));
+        assert_eq!(time, at);
+        assert!(
+            status.contains("Archived") && status.contains("Doppler"),
+            "{status}"
+        );
+        assert!(
+            text.contains("KGRR") && text.contains("not total wind"),
+            "{text}"
+        );
+        assert!(
+            text.contains("precipitation map is unavailable") && !text.contains("No precipitation")
+        );
+        let later = at + chrono::Duration::minutes(15);
+        let (_, text, status) = snapshot.broadcast(&place, true, Clock::Archived(later));
+        assert!(status.contains("unavailable") && !text.contains("KGRR"));
+        let report = snapshot.doppler.as_mut().unwrap();
+        report.scanned = Utc::now();
+        report.freshness = shared::Freshness::Live { age_minutes: 0 };
+        report.notes.clear();
+        let (_, text, status) = snapshot.broadcast(&place, true, Clock::Live);
+        assert!(
+            status.contains("Partial") && status.contains("Doppler"),
+            "{status}"
+        );
+        assert!(text.contains("KGRR") && !text.contains("No recent storm cells"));
+    }
+
+    #[test]
+    fn broadcast_adds_doppler_after_precipitation_and_skips_it_when_missing() {
+        let (place, report) = battle_creek_doppler();
+        let at = report.scanned + chrono::Duration::minutes(1);
         let mut snapshot = sample();
         snapshot.doppler = Ok(report);
         let (time, text, _) = snapshot.broadcast(&place, true, Clock::Archived(at));
