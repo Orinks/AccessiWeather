@@ -16,11 +16,11 @@ macro_rules! fixture {
     };
 }
 const T1800: &[u8] = fixture!("synthetic-rate-202612291800.h5");
-const T1810: &[u8] = fixture!("synthetic-rate-202612291810.h5");
-const T1820: &[u8] = fixture!("synthetic-rate-202612291820.h5");
+const T1815: &[u8] = fixture!("synthetic-rate-202612291815.h5");
+const T1830: &[u8] = fixture!("synthetic-rate-202612291830.h5");
 const J1900: &[u8] = fixture!("synthetic-jumpy-rate-202612291900.h5");
-const J1910: &[u8] = fixture!("synthetic-jumpy-rate-202612291910.h5");
-const J1920: &[u8] = fixture!("synthetic-jumpy-rate-202612291920.h5");
+const J1915: &[u8] = fixture!("synthetic-jumpy-rate-202612291915.h5");
+const J1930: &[u8] = fixture!("synthetic-jumpy-rate-202612291930.h5");
 
 const AMSTERDAM: (f64, f64) = (52.37, 4.90);
 
@@ -105,14 +105,14 @@ fn keys_and_candidate_times_follow_the_documented_layout() {
     );
     let c = candidate_times(t("2026-12-29T18:23:41Z"));
     assert_eq!(c[0], t("2026-12-29T18:15:00Z"));
-    assert_eq!(c[1], t("2026-12-29T18:10:00Z"));
-    assert_eq!(c.len(), 6);
+    assert_eq!(c[1], t("2026-12-29T18:00:00Z"));
+    assert_eq!(c.len(), 2);
 }
 
 #[test]
 fn decodes_geometry_times_and_only_the_window() {
-    let scan = decode(T1820, Quantity::Rate, AMSTERDAM.0, AMSTERDAM.1, RADIUS_KM).unwrap();
-    assert_eq!(scan.nominal, t("2026-12-29T18:20:00Z"));
+    let scan = decode(T1830, Quantity::Rate, AMSTERDAM.0, AMSTERDAM.1, RADIUS_KM).unwrap();
+    assert_eq!(scan.nominal, t("2026-12-29T18:30:00Z"));
     assert_eq!((scan.grid.xsize, scan.grid.ysize), (1900, 2200));
     assert!((scan.grid.cell_km() - 2.0).abs() < 1e-9);
     assert!(scan.source.contains("SYNTHETIC"));
@@ -137,7 +137,7 @@ fn decodes_geometry_times_and_only_the_window() {
 fn refuses_files_that_are_not_what_they_claim() {
     // Wrong quantity.
     assert_eq!(
-        decode(T1820, Quantity::Dbzh, 52.37, 4.90, RADIUS_KM).unwrap_err(),
+        decode(T1830, Quantity::Dbzh, 52.37, 4.90, RADIUS_KM).unwrap_err(),
         OperaError::Format("quantity missing")
     );
     // Not HDF5 at all.
@@ -147,7 +147,7 @@ fn refuses_files_that_are_not_what_they_claim() {
     ));
     // Off the grid entirely (New York).
     assert_eq!(
-        decode(T1820, Quantity::Rate, 40.71, -74.0, 50.).unwrap_err(),
+        decode(T1830, Quantity::Rate, 40.71, -74.0, 50.).unwrap_err(),
         OperaError::OutsideGrid
     );
 }
@@ -156,12 +156,12 @@ fn refuses_files_that_are_not_what_they_claim() {
 fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
     let http = Bucket::new(&[
         ("2026-12-29T18:00:00Z", T1800),
-        ("2026-12-29T18:10:00Z", T1810),
-        ("2026-12-29T18:20:00Z", T1820),
+        ("2026-12-29T18:15:00Z", T1815),
+        ("2026-12-29T18:30:00Z", T1830),
     ]);
     let home = place("Amsterdam", AMSTERDAM);
-    let report = scan_at(&http, Clock::Archived(t("2026-12-29T18:27:00Z")), &home).unwrap();
-    assert_eq!(report.scanned, t("2026-12-29T18:20:00Z"));
+    let report = scan_at(&http, Clock::Archived(t("2026-12-29T18:37:00Z")), &home).unwrap();
+    assert_eq!(report.scanned, t("2026-12-29T18:30:00Z"));
     assert_eq!(report.freshness, Freshness::Archived);
     // The no-coverage block 60 km east makes this partial, never clear.
     assert!(
@@ -184,23 +184,23 @@ fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
     let rate = echo.rate.unwrap();
     assert!(rate.peak > 7.0 && rate.peak <= 8.31, "{rate:?}");
     let m = echo.motion.as_ref().expect("motion from agreeing scans");
-    // 3 columns of 2 km per 10 minutes is 36 km/h toward grid east, which is
+    // 3 columns of 2 km per 15 minutes is 24 km/h toward grid east, which is
     // a few degrees north of true east this far west of 10 E.
-    assert!((m.speed_kmh - 36.).abs() < 3., "{}", m.speed_kmh);
+    assert!((m.speed_kmh - 24.).abs() < 3., "{}", m.speed_kmh);
     assert!((75.0..95.0).contains(&m.toward_deg), "{}", m.toward_deg);
-    assert_eq!((m.scans, m.span_minutes), (3, 20));
+    assert_eq!((m.scans, m.span_minutes), (3, 30));
     let arrival = m.arrival.as_deref().unwrap();
     assert!(
         arrival.contains("would reach the location in about"),
         "{arrival}"
     );
-    // Three files fetched for the newest slot walk plus two priors, and no
-    // more than the six candidate slots.
-    assert!(http.asked.lock().unwrap().len() <= 6 * 2 + 4);
+    assert_eq!(http.asked.lock().unwrap().len(), 3);
+    assert_eq!(report.capabilities.cadence_minutes, 15);
+    assert_eq!(provider::capabilities(Quantity::Dbzh).cadence_minutes, 5);
 
     let text = describe(&report, &home, Units::for_place(&home), false);
     assert!(
-        text.starts_with("Archived EUMETNET OPERA scan from December 29 at 19:20"),
+        text.starts_with("Archived EUMETNET OPERA scan from December 29 at 19:30"),
         "{text}"
     );
     assert!(text.contains("kilometers"), "{text}");
@@ -211,7 +211,7 @@ fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
     );
     assert!(!text.to_lowercase().contains("hail"), "{text}");
     assert!(
-        text.contains("20 minutes earlier, the nearest precipitation was"),
+        text.contains("30 minutes earlier, the nearest precipitation was"),
         "{text}"
     );
 }
@@ -220,12 +220,12 @@ fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
 fn jumpy_scans_never_produce_motion() {
     let http = Bucket::new(&[
         ("2026-12-29T19:00:00Z", J1900),
-        ("2026-12-29T19:10:00Z", J1910),
-        ("2026-12-29T19:20:00Z", J1920),
+        ("2026-12-29T19:15:00Z", J1915),
+        ("2026-12-29T19:30:00Z", J1930),
     ]);
     let report = scan_at(
         &http,
-        Clock::Archived(t("2026-12-29T19:26:00Z")),
+        Clock::Archived(t("2026-12-29T19:36:00Z")),
         &place("Amsterdam", AMSTERDAM),
     )
     .unwrap();
@@ -235,10 +235,10 @@ fn jumpy_scans_never_produce_motion() {
 
 #[test]
 fn one_scan_reports_echoes_without_motion() {
-    let http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
     let report = scan_at(
         &http,
-        Clock::Archived(t("2026-12-29T18:26:00Z")),
+        Clock::Archived(t("2026-12-29T18:36:00Z")),
         &place("Amsterdam", AMSTERDAM),
     )
     .unwrap();
@@ -251,10 +251,10 @@ fn one_scan_reports_echoes_without_motion() {
 
 #[test]
 fn no_radar_coverage_is_never_told_as_dry() {
-    let http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
     let mut kyiv = Location::new("Kyiv", 50.45, 30.52).with_country("UA");
     kyiv.timezone = Some("Europe/Kyiv".into());
-    let report = scan_at(&http, Clock::Archived(t("2026-12-29T18:26:00Z")), &kyiv).unwrap();
+    let report = scan_at(&http, Clock::Archived(t("2026-12-29T18:36:00Z")), &kyiv).unwrap();
     assert_eq!(report.coverage, Coverage::None);
     let text = describe(&report, &kyiv, Units::Metric, false);
     assert!(text.contains("No radar coverage here"), "{text}");
@@ -263,38 +263,31 @@ fn no_radar_coverage_is_never_told_as_dry() {
 
 #[test]
 fn freshness_guard_refuses_old_scans_and_labels_live_ones() {
-    let http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
     let home = place("Amsterdam", AMSTERDAM);
-    // The newest slot the walk tries at 19:20 is 19:15 and the oldest 18:50,
-    // so the 18:20 file is never even requested and the result is unavailable.
+    // The newest candidate at 19:02 is 18:45. The previous slot is stale.
     assert!(matches!(
-        scan_at(&http, Clock::Archived(t("2026-12-29T19:20:00Z")), &home),
-        Err(Failure::Unavailable(_))
-    ));
-    // At 18:52 the walk reaches 18:20 (age 32 min), beyond the 30 min limit.
-    let http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
-    assert!(matches!(
-        scan_at(&http, Clock::Archived(t("2026-12-29T18:52:00Z")), &home),
-        Err(Failure::Unavailable(_)) | Err(Failure::Stale { .. })
+        scan_at(&http, Clock::Archived(t("2026-12-29T19:02:00Z")), &home),
+        Err(Failure::Stale { .. })
     ));
 }
 
 #[test]
 fn network_failure_is_unavailable_not_clear_and_cancel_stops_work() {
-    let mut http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let mut http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
     http.down = true;
     let home = place("Amsterdam", AMSTERDAM);
-    let err = scan_at(&http, Clock::Archived(t("2026-12-29T18:26:00Z")), &home).unwrap_err();
+    let err = scan_at(&http, Clock::Archived(t("2026-12-29T18:36:00Z")), &home).unwrap_err();
     assert_eq!(err.sentence(), "Could not reach EUMETNET OPERA radar.");
-    // Six candidate slots, two copies each, then it gives up.
-    assert_eq!(http.asked.lock().unwrap().len(), 12);
+    // Two candidate slots, two copies each, then it gives up.
+    assert_eq!(http.asked.lock().unwrap().len(), 4);
 
-    let http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
     let cancel = AtomicBool::new(true);
     let cache = ScanCache::default();
     let ctx = ScanContext {
         http: &http,
-        clock: Clock::Archived(t("2026-12-29T18:26:00Z")),
+        clock: Clock::Archived(t("2026-12-29T18:36:00Z")),
         cancel: &cancel,
         cache: &cache,
     };
@@ -320,11 +313,11 @@ fn reach_without_network() {
 
 #[test]
 fn files_from_a_mirror_never_pass_as_official_opera() {
-    let mut http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let mut http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
     let mirror = "http://127.0.0.1:8765";
     http.files = vec![(
-        object_url(mirror, Quantity::Rate, t("2026-12-29T18:20:00Z")),
-        T1820,
+        object_url(mirror, Quantity::Rate, t("2026-12-29T18:30:00Z")),
+        T1830,
     )];
     let home = place("Amsterdam", AMSTERDAM);
     let cancel = AtomicBool::new(false);
@@ -332,7 +325,7 @@ fn files_from_a_mirror_never_pass_as_official_opera() {
     // A live clock just after the file time, as a live mirror would look.
     let ctx = ScanContext {
         http: &http,
-        clock: Clock::Archived(t("2026-12-29T18:26:00Z")),
+        clock: Clock::Archived(t("2026-12-29T18:36:00Z")),
         cancel: &cancel,
         cache: &cache,
     };
@@ -355,4 +348,17 @@ fn landmarks_come_from_bundled_european_places() {
     let near = analysis::landmark(52.09, 5.10).unwrap();
     assert!(near.contains("from Utrecht, Netherlands"), "{near}");
     assert_eq!(analysis::landmark(56.0, -20.0), None); // open Atlantic
+}
+
+#[test]
+fn comparison_does_not_invent_a_bearing_at_the_location() {
+    let mut older = decode(T1800, Quantity::Rate, AMSTERDAM.0, AMSTERDAM.1, RADIUS_KM).unwrap();
+    let (row, col) = older.at;
+    let index = row * older.cols + col;
+    older.cells[index] = Sample::Value(1.0);
+    let mut newer = older.clone();
+    newer.nominal += Duration::minutes(15);
+    let result = analyse(&[newer, older], RADIUS_KM);
+    assert_eq!(result.echoes[0].nearest_km, 0.0);
+    assert!(!result.notes.join(" ").contains("north"));
 }

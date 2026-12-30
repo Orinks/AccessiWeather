@@ -605,6 +605,16 @@ pub(super) fn show() {
 }
 
 impl Snapshot {
+    /// A grid-only report uses the same expiry as Local Radar. A storm
+    /// snapshot or failed check keeps the existing 15-minute limit.
+    pub(super) fn broadcast_expiry(&self, checked: DateTime<Utc>) -> DateTime<Utc> {
+        let minutes = match (&self.storms, &self.precipitation) {
+            (Err(_), Ok(report)) => report.capabilities.max_age_minutes,
+            _ => 15,
+        };
+        checked + chrono::Duration::minutes(i64::from(minutes))
+    }
+
     /// The Local Broadcast radar segment: the same words as the Local Radar
     /// overview, from the same report.
     pub(super) fn broadcast(
@@ -642,6 +652,23 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn broadcast_respects_grid_age_without_extending_storm_lifetime() {
+        let mut snapshot = sample();
+        let report = snapshot.precipitation.as_mut().unwrap();
+        report.capabilities.max_age_minutes = 30;
+        let at = report.scanned;
+        assert_eq!(
+            snapshot.broadcast_expiry(at),
+            at + chrono::Duration::minutes(15)
+        );
+        snapshot.storms = Err("Unavailable".into());
+        assert_eq!(
+            snapshot.broadcast_expiry(at),
+            at + chrono::Duration::minutes(30)
+        );
+    }
+
     #[test]
     fn refresh_restores_tracks_and_overlapping_areas_only() {
         let keys = [

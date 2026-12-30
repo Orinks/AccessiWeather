@@ -514,13 +514,22 @@ fn comparison(scans: &[Composite], radius_km: f64, nearest: Option<&Echo>) -> Op
     if matches!(before.coverage, Coverage::None) {
         return None;
     }
+    let position = |echo: &Echo| {
+        if echo.nearest_km == 0.0 {
+            "at or near the location".to_owned()
+        } else {
+            format!(
+                "{} {}",
+                Units::Metric.distance(echo.nearest_km),
+                super::super::compass(echo.bearing_deg)
+            )
+        }
+    };
     match (before.echoes.first(), nearest) {
+        (Some(old), Some(now)) if old.nearest_km == 0.0 && now.nearest_km == 0.0 => None,
         (Some(old), Some(now)) => Some(format!(
-            "{minutes} minutes earlier, the nearest precipitation was {} {}; now it is {} {}. These may be different areas.",
-            Units::Metric.distance(old.nearest_km),
-            super::super::compass(old.bearing_deg),
-            Units::Metric.distance(now.nearest_km),
-            super::super::compass(now.bearing_deg)
+            "{minutes} minutes earlier, the nearest precipitation was {}. Now it is {}. These may be different areas.",
+            position(old), position(now)
         )),
         (None, Some(_)) => Some(format!(
             "{minutes} minutes earlier, no precipitation was detected in this area."

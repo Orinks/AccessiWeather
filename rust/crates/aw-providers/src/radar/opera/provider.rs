@@ -17,9 +17,9 @@ const CIRRUS_PROJDEF: &str =
 const GRID_WIDTH_M: f64 = 3_800_000.0;
 const GRID_HEIGHT_M: f64 = 4_400_000.0;
 /// Earlier scans compared with the newest, minutes before it.
-const PRIORS: [i64; 2] = [10, 20];
+const PRIORS: [i64; 2] = [CADENCE_MINUTES, 2 * CADENCE_MINUTES];
 
-/// OPERA composite, surface rate first and reflectivity if no rate is found.
+/// OPERA composite, using the surface rate product.
 pub struct Opera {
     bases: Vec<String>,
     /// Host of a non-official copy, named in every report that uses it.
@@ -94,7 +94,11 @@ pub fn capabilities(quantity: Quantity) -> Capabilities {
         motion: true,
         radial_velocity: false,
         resolution_km: if quantity == Quantity::Dbzh { 1.0 } else { 2.0 },
-        cadence_minutes: CADENCE_MINUTES as u32,
+        cadence_minutes: if quantity == Quantity::Dbzh {
+            5
+        } else {
+            CADENCE_MINUTES as u32
+        },
         max_age_minutes: MAX_AGE_MINUTES,
     }
 }
@@ -114,7 +118,7 @@ impl RadarProvider for Opera {
             return Err(Failure::OutsideCoverage);
         }
         let now = ctx.clock.now();
-        // RATE is the documented CIRRUS product. A missing file and a network
+        // Use NIMBUS RATE. A missing file and a network
         // failure look alike through the shared download, so there is no
         // reflectivity fallback that could double the requests on a dead link.
         let quantity = Quantity::Rate;

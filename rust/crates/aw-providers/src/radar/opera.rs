@@ -1,5 +1,4 @@
-//! EUMETNET OPERA pan-European radar composites (CIRRUS production, from July
-//! 2024) read from the Open Radar Data 24-hour S3 cache.
+//! EUMETNET OPERA pan-European radar composites read from the Open Radar Data 24-hour S3 cache.
 //!
 //! Source and terms: https://eumetnet.github.io/openradardata-documentation/
 //! The composites are CC BY 4.0. Files are ODIM HDF5 (`object` COMP) on a
@@ -24,12 +23,13 @@ pub const S3_PRIMARY: &str = "https://s3.r1.cloud.eumetsat.int/openradar-24h";
 pub const S3_BACKUP: &str = "https://object-store.os-api.cci1.ecmwf.int/openradar-24h-backup";
 pub const ATTRIBUTION: &str = "EUMETNET OPERA radar composite, CC BY 4.0";
 pub const LICENSE_URL: &str = "https://creativecommons.org/licenses/by/4.0/";
-/// CIRRUS composites are produced every five minutes.
-pub const CADENCE_MINUTES: i64 = 5;
-/// Files usually land 5 to 10 minutes after their nominal time.
+/// The 2026-12-30 OPERA/COMP listing has NIMBUS RATE on quarter hours.
+/// CIRRUS DBZH is a different product with five-minute slots.
+pub const CADENCE_MINUTES: i64 = 15;
+/// Minimum publication lag before trying a RATE slot.
 const NEWEST_LAG_MINUTES: i64 = 5;
 /// How far back to walk when the newest slots are not published yet.
-const SEARCH_SLOTS: i64 = 6;
+const SEARCH_SLOTS: i64 = 2;
 /// Ceiling for one download. A 2 km RATE grid is 1900 by 2200 cells.
 pub const DOWNLOAD_LIMIT: usize = 24 * 1024 * 1024;
 /// Older than this, a scan is refused as stale.
@@ -110,7 +110,7 @@ pub fn object_url(base: &str, quantity: Quantity, nominal: DateTime<Utc>) -> Str
     )
 }
 
-/// Nominal times to try, newest first, starting at the last slot that could
+/// RATE nominal times to try, newest first, starting at the last slot that could
 /// be published by `now`.
 pub fn candidate_times(now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
     let latest = now - Duration::minutes(NEWEST_LAG_MINUTES);
