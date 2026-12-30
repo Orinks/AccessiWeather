@@ -1856,3 +1856,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eccc_replay.rs"]
+mod eccc_replay;

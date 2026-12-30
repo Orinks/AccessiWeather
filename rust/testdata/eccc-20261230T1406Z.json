@@ -1,0 +1,35 @@
+{
+  "Toronto": [
+    "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RRAI'\n  Feature 0: \n    x = '-79.386995'\n    y = '43.65111'\n    value_0 = '0'\n    value_list = '0'\n    class = 'Undetected'\n    red = '0'\n    green = '0'\n    blue = '0'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RSNO'\n  Feature 0: \n    x = '-79.386995'\n    y = '43.65111'\n    value_0 = '0'\n    value_list = '0'\n    class = 'Undetected'\n    red = '0'\n    green = '0'\n    blue = '0'\n",
+    "GetFeatureInfo results:\n\n  Search returned no results.\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RRAI'\n  Feature 0: \n    type = 'radar_coverage'\n",
+    "GetFeatureInfo results:\n\nLayer 'Radar-Coverage_SfcPrecipType'\n  Feature 0: \n    FID = '0'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RSNO'\n  Feature 0: \n    type = 'radar_coverage'\n"
+  ],
+  "Yellowknife": [
+    "GetFeatureInfo results:\n\n  Search returned no results.\n",
+    "GetFeatureInfo results:\n\n  Search returned no results.\n",
+    "GetFeatureInfo results:\n\n  Search returned no results.\n",
+    "GetFeatureInfo results:\n\n  Search returned no results.\n",
+    "GetFeatureInfo results:\n\n  Search returned no results.\n",
+    "GetFeatureInfo results:\n\n  Search returned no results.\n"
+  ],
+  "Halifax": [
+    "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RRAI'\n  Feature 0: \n    x = '-63.565475'\n    y = '44.65011'\n    value_0 = '8.71875'\n    value_list = '8.71875'\n    class = '8.0 - 12.0 (mm/h)'\n    red = '-1'\n    green = '-1'\n    blue = '-1'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RSNO'\n  Feature 0: \n    x = '-63.565475'\n    y = '44.65011'\n    value_0 = '3.5087399'\n    value_list = '3.5087399'\n    class = '3.0 - 4.0 (cm/h)'\n    red = '-1'\n    green = '-1'\n    blue = '-1'\n",
+    "GetFeatureInfo results:\n\nLayer 'Radar_1km_SfcPrecipType'\n  Feature 0: \n    x = '-63.567268'\n    y = '44.652475'\n    value_0 = '320'\n    value_list = '320'\n    class = 'Moderate Rain'\n    red = '0'\n    green = '204'\n    blue = '0'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RRAI'\n  Feature 0: \n    type = 'radar_coverage'\n",
+    "GetFeatureInfo results:\n\nLayer 'Radar-Coverage_SfcPrecipType'\n  Feature 0: \n    FID = '0'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RSNO'\n  Feature 0: \n    type = 'radar_coverage'\n"
+  ],
+  "Quebec": [
+    "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RRAI'\n  Feature 0: \n    x = '-71.218075'\n    y = '46.81011'\n    value_0 = '0.29383999'\n    value_list = '0.29383999'\n    class = '0.1 - 1.0 (mm/h)'\n    red = '-1'\n    green = '-1'\n    blue = '-1'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RSNO'\n  Feature 0: \n    x = '-71.218075'\n    y = '46.81011'\n    value_0 = '0.31755999'\n    value_list = '0.31755999'\n    class = '0.3 - 0.5 (cm/h)'\n    red = '-1'\n    green = '-1'\n    blue = '-1'\n",
+    "GetFeatureInfo results:\n\nLayer 'Radar_1km_SfcPrecipType'\n  Feature 0: \n    x = '-71.204915'\n    y = '46.809733'\n    value_0 = '110'\n    value_list = '110'\n    class = 'Light Snow'\n    red = '127'\n    green = '224'\n    blue = '236'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RRAI'\n  Feature 0: \n    type = 'radar_coverage'\n",
+    "GetFeatureInfo results:\n\nLayer 'Radar-Coverage_SfcPrecipType'\n  Feature 0: \n    FID = '0'\n",
+    "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RSNO'\n  Feature 0: \n    type = 'radar_coverage'\n"
+  ],
+  "wcs": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ows:ExceptionReport xmlns:ows=\"http://www.opengis.net/ows/2.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" version=\"2.0.1\" xml:lang=\"en-US\" xsi:schemaLocation=\"http://www.opengis.net/ows/2.0 http://schemas.opengis.net/ows/2.0/owsExceptionReport.xsd\">\n  <ows:Exception exceptionCode=\"InvalidParameterValue\" locator=\"request\">\n    <ows:ExceptionText>msWCSDispatch(): WCS server error. WCS request not enabled. Check wcs/ows_enable_request settings.</ows:ExceptionText>\n  </ows:Exception>\n</ows:ExceptionReport>\n"
+}

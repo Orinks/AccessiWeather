@@ -273,6 +273,7 @@ pub struct Report {
     pub scanned: DateTime<Utc>,
     pub freshness: Freshness,
     pub coverage: Coverage,
+    /// Zero means a single location, with no information about nearby areas.
     pub radius_km: f64,
     /// Nearest first.
     pub echoes: Vec<Echo>,
@@ -619,6 +620,19 @@ pub const COARSE_TRACK_KM: f64 = 5.;
 pub const SMALL_KM2: f64 = 10.;
 
 impl Echo {
+    /// Describe a single sampled pixel without implying an area peak.
+    pub fn point_label(&self, units: Units) -> String {
+        let mut point = self.clone();
+        let rate = point.rate.take();
+        let mut text = point.label(units);
+        if let Some(r) = rate {
+            if let Some(peak) = r.here {
+                text += &format!(", estimated rate here {}", Rate { peak, ..r }.phrase());
+            }
+        }
+        text
+    }
+
     /// Under [`SMALL_KM2`] at the source's grid resolution.
     pub fn is_small(&self, caps: &Capabilities) -> bool {
         (self.points as f64) * caps.resolution_km.powi(2) < SMALL_KM2
@@ -698,6 +712,12 @@ impl Echo {
 impl Echo {
     /// Longer text for a details box: label plus extent, source and limits.
     pub fn details(&self, report: &Report, units: Units) -> String {
+        if report.radius_km == 0. {
+            return format!(
+                "{}. Selected location only. No information about nearby areas or movement.",
+                self.point_label(units)
+            );
+        }
         let caps = &report.capabilities;
         let mut s = format!(
             "{}. Data points in the search area, {}. The farthest is {} away. {} {}, {} kilometer resolution.",
@@ -788,6 +808,16 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
     };
     if report.capabilities.basis != Basis::Observed {
         s += &format!("This is a {}. ", report.capabilities.basis.phrase());
+    }
+    if report.radius_km == 0. && report.coverage != Coverage::None {
+        s += "Selected location only. ";
+        if let Some(echo) = report.echoes.first() {
+            s += &echo.point_label(units);
+            s += ".";
+        } else {
+            s += "No precipitation detected here.";
+        }
+        return s;
     }
     let radius = units.distance(report.radius_km);
     let radius = radius.trim_start_matches("about ");
