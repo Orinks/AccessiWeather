@@ -1,0 +1,8 @@
+[
+  "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RRAI'\n  Feature 0: \n    x = '-63.233555'\n    y = '44.74011'\n    value_0 = '0'\n    value_list = '0'\n    class = 'Undetected'\n    red = '0'\n    green = '0'\n    blue = '0'\n",
+  "GetFeatureInfo results:\n\nLayer 'RADAR_1KM_RSNO'\n  Feature 0: \n    x = '-63.233555'\n    y = '44.74011'\n    value_0 = '0'\n    value_list = '0'\n    class = 'Undetected'\n    red = '0'\n    green = '0'\n    blue = '0'\n",
+  "GetFeatureInfo results:\n\nLayer 'Radar_1km_SfcPrecipType'\n  Feature 0: \n    x = '-63.273609'\n    y = '45.112153'\n    value_0 = '310'\n    value_list = '310'\n    class = 'Light Rain'\n    red = '155'\n    green = '254'\n    blue = '155'\n",
+  "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RRAI'\n  Feature 0: \n    type = 'radar_coverage'\n",
+  "GetFeatureInfo results:\n\nLayer 'Radar-Coverage_SfcPrecipType'\n  Feature 0: \n    FID = '0'\n",
+  "GetFeatureInfo results:\n\nLayer 'RADAR_COVERAGE_RSNO'\n  Feature 0: \n    type = 'radar_coverage'\n"
+]
