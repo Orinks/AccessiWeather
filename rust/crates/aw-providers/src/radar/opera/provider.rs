@@ -1,0 +1,217 @@
+//! EUMETNET OPERA as a shared [`RadarProvider`].
+use super::super::shared::{
+    freshness, Basis, Capabilities, Failure, RadarProvider, Reach, Report, ScanContext, SourceInfo,
+};
+use super::{
+    analyse, candidate_times, decode, object_url, Composite, Laea, OperaError, Quantity,
+    ATTRIBUTION, CADENCE_MINUTES, DOWNLOAD_LIMIT, LICENSE_URL, MAX_AGE_MINUTES, RADIUS_KM,
+    S3_BACKUP, S3_PRIMARY,
+};
+use aw_core::model::Location;
+use chrono::{DateTime, Duration, Utc};
+
+/// CIRRUS grid used only to decide, without network, whether a place is worth
+/// asking about. Every decode uses the geometry inside the file.
+const CIRRUS_PROJDEF: &str =
+    "+proj=laea +lat_0=55.0 +lon_0=10.0 +x_0=1950000.0 +y_0=-2100000.0 +ellps=WGS84";
+const GRID_WIDTH_M: f64 = 3_800_000.0;
+const GRID_HEIGHT_M: f64 = 4_400_000.0;
+/// Earlier scans compared with the newest, minutes before it.
+const PRIORS: [i64; 2] = [10, 20];
+
+/// OPERA composite, surface rate first and reflectivity if no rate is found.
+pub struct Opera {
+    bases: Vec<String>,
+}
+
+impl Default for Opera {
+    fn default() -> Self {
+        Self {
+            bases: vec![S3_PRIMARY.into(), S3_BACKUP.into()],
+        }
+    }
+}
+
+impl Opera {
+    /// Read from other copies of the 24-hour cache, for tests and mirrors.
+    pub fn with_bases(bases: Vec<String>) -> Self {
+        Self { bases }
+    }
+}
+
+pub fn source() -> SourceInfo {
+    SourceInfo {
+        id: "opera",
+        name: "EUMETNET OPERA".into(),
+        attribution: format!(
+            "{ATTRIBUTION}. Produced by the EUMETNET OPERA programme from national weather radars, via the Open Radar Data service."
+        ),
+        licence: format!("CC BY 4.0, {LICENSE_URL}"),
+        info_url: "https://eumetnet.github.io/openradardata-documentation/".into(),
+    }
+}
+
+pub fn capabilities(quantity: Quantity) -> Capabilities {
+    Capabilities {
+        basis: match quantity {
+            Quantity::Dbzh => Basis::Observed,
+            _ => Basis::RadarDerived,
+        },
+        precipitation_type: false,
+        rate: quantity == Quantity::Rate,
+        reflectivity: quantity == Quantity::Dbzh,
+        motion: true,
+        radial_velocity: false,
+        resolution_km: if quantity == Quantity::Dbzh { 1.0 } else { 2.0 },
+        cadence_minutes: CADENCE_MINUTES as u32,
+        max_age_minutes: MAX_AGE_MINUTES,
+    }
+}
+
+impl RadarProvider for Opera {
+    fn source(&self) -> SourceInfo {
+        source()
+    }
+    fn capabilities(&self) -> Capabilities {
+        capabilities(Quantity::Rate)
+    }
+    fn reach(&self, place: &Location) -> Reach {
+        reach(place.latitude, place.longitude)
+    }
+    fn scan(&self, ctx: &ScanContext<'_>, place: &Location) -> Result<Report, Failure> {
+        if self.reach(place) == Reach::Outside {
+            return Err(Failure::OutsideCoverage);
+        }
+        let now = ctx.clock.now();
+        let missing = OperaError::NotPublished.to_string();
+        let (quantity, newest) = match self.newest(ctx, Quantity::Rate, place, now) {
+            // Only when no rate file exists at all; a network failure would
+            // fail the same way for reflectivity.
+            Err(Failure::Unavailable(why)) if why == missing => (
+                Quantity::Dbzh,
+                self.newest(ctx, Quantity::Dbzh, place, now)?,
+            ),
+            other => (Quantity::Rate, other?),
+        };
+        let caps = capabilities(quantity);
+        let fresh = freshness(newest.nominal, ctx.clock, &caps)?;
+        let mut scans = vec![newest];
+        for minutes in PRIORS {
+            let at = scans[0].nominal - Duration::minutes(minutes);
+            match self.exact(ctx, quantity, place, at) {
+                Ok(Some(scan)) => scans.push(scan),
+                Ok(None) => break,
+                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+                Err(_) => break,
+            }
+        }
+        if ctx.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        let found = analyse(&scans, RADIUS_KM);
+        let mut notes = found.notes;
+        if scans.len() < 3 && !found.echoes.is_empty() {
+            notes.push("Earlier scans were not available, so no motion estimate.".into());
+        }
+        Ok(Report {
+            source: source(),
+            capabilities: caps,
+            scanned: scans[0].nominal,
+            freshness: fresh,
+            coverage: found.coverage,
+            radius_km: RADIUS_KM,
+            echoes: found.echoes,
+            notes,
+        })
+    }
+}
+
+impl Opera {
+    /// Walk back from the newest slot that could be published.
+    fn newest(
+        &self,
+        ctx: &ScanContext<'_>,
+        quantity: Quantity,
+        place: &Location,
+        now: DateTime<Utc>,
+    ) -> Result<Composite, Failure> {
+        let mut last = None;
+        for at in candidate_times(now) {
+            match self.exact(ctx, quantity, place, at) {
+                Ok(Some(scan)) => return Ok(scan),
+                Ok(None) => continue,
+                Err(e @ (Failure::Cancelled | Failure::OutsideCoverage | Failure::Invalid(_))) => {
+                    return Err(e)
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| Failure::Unavailable(OperaError::NotPublished.to_string())))
+    }
+
+    /// The scan at exactly `at`, or `None` when no copy has it.
+    fn exact(
+        &self,
+        ctx: &ScanContext<'_>,
+        quantity: Quantity,
+        place: &Location,
+        at: DateTime<Utc>,
+    ) -> Result<Option<Composite>, Failure> {
+        let (mut failure, mut missing) = (None, false);
+        for base in &self.bases {
+            let url = object_url(base, quantity, at);
+            let bytes = match ctx.get(&url, DOWNLOAD_LIMIT) {
+                Ok(bytes) => bytes,
+                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+                Err(e) => {
+                    missing |= is_missing(&e);
+                    failure = Some(e);
+                    continue;
+                }
+            };
+            return match decode(&bytes, quantity, place.latitude, place.longitude, RADIUS_KM) {
+                // The file must say it is the scan its name promises.
+                Ok(scan) if scan.nominal == at => Ok(Some(scan)),
+                Ok(_) => Err(Failure::Invalid(
+                    "OPERA file time does not match its name.".into(),
+                )),
+                Err(OperaError::OutsideGrid) => Err(Failure::OutsideCoverage),
+                Err(e) => Err(Failure::Invalid(e.to_string())),
+            };
+        }
+        // Not published yet or already pruned looks the same as a network error
+        // here; the caller walks on to the next slot either way.
+        match failure {
+            Some(e) if !missing => Err(e),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn is_missing(f: &Failure) -> bool {
+    matches!(f, Failure::Unavailable(why) if why.contains("HTTP 404") || why.contains("HTTP 403"))
+}
+
+pub fn reach(lat: f64, lon: f64) -> Reach {
+    let Some(proj) = Laea::from_projdef(CIRRUS_PROJDEF) else {
+        return Reach::Outside;
+    };
+    if !(25.0..=80.0).contains(&lat) || !(-45.0..=70.0).contains(&lon) {
+        return Reach::Outside;
+    }
+    let Some((x, y)) = proj.forward(lat, lon) else {
+        return Reach::Outside;
+    };
+    if !(0.0..GRID_WIDTH_M).contains(&x) || !(-GRID_HEIGHT_M..0.0).contains(&y) {
+        return Reach::Outside;
+    }
+    // Close to the grid edge the search radius runs off it.
+    let margin = RADIUS_KM * 1000.0;
+    if x < margin || x > GRID_WIDTH_M - margin || y > -margin || y < -GRID_HEIGHT_M + margin {
+        Reach::Edge
+    } else {
+        // Whether radars actually cover the place is only known from the data;
+        // the report says Partial or None when they don't.
+        Reach::Covered
+    }
+}

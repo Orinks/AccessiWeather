@@ -20,6 +20,7 @@ url.workspace = true
 deunicode = "1"
 regex = "1"
 flate2 = "1"
+hdf5-reader = { version = "0.13.1", default-features = false }
 png = "0.18"
 sha1 = "0.11"
 
