@@ -25,6 +25,9 @@ pub const MAX_RANGE_KM: f64 = 230.0;
 pub const WINDOW_KM: f64 = 5.0;
 /// Echoes weaker than this may not be precipitation.
 pub const PRECIP_DBZ: f32 = 10.0;
+/// Correlation coefficient at or above this marks a weather echo; ground
+/// clutter, birds and insects sit lower.
+pub const WEATHER_CC: f32 = 0.85;
 const MIN_VALID_GATES: usize = 12;
 const MIN_VALID_FRACTION: f64 = 0.1;
 /// Below this the motion along the beam is told as little or none.
@@ -74,6 +77,9 @@ pub struct GateCounts {
     pub precipitation: usize,
     /// Valid gates with no co-located reflectivity to check.
     pub reflectivity_unknown: usize,
+    /// Valid gates with reflectivity but a correlation coefficient below
+    /// [`WEATHER_CC`]: clutter, birds, insects or other non-weather targets.
+    pub non_weather: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +107,49 @@ pub struct VelocityReport {
     pub toward_p90_ms: Option<f64>,
     /// The same for outbound gates.
     pub away_p90_ms: Option<f64>,
+    /// A dual-polarization sweep at the same angle was there to tell weather
+    /// echoes from clutter and birds.
+    pub dual_pol_checked: bool,
+}
+
+/// Correlation coefficient from the surveillance cut at the same angle as a
+/// Doppler cut. Split-cut VCPs carry dual-polarization moments only there.
+pub struct DualPol<'a> {
+    slots: Vec<Option<&'a Radial>>,
+}
+
+impl<'a> DualPol<'a> {
+    pub fn for_sweep(volume: &'a Volume, doppler: &'a Sweep) -> Option<Self> {
+        let angle = doppler.elevation_deg();
+        let source = volume
+            .sweeps
+            .iter()
+            .filter(|s| {
+                (s.elevation_deg() - angle).abs() < 0.2
+                    && s.has(MomentName::CorrelationCoefficient)
+            })
+            .min_by_key(|s| {
+                (i32::from(s.elevation_number) - i32::from(doppler.elevation_number)).abs()
+            })
+            .or_else(|| doppler.has(MomentName::CorrelationCoefficient).then_some(doppler))?;
+        let mut slots = vec![None; 720];
+        for r in &source.radials {
+            let i = ((r.azimuth_deg.rem_euclid(360.0)) * 2.0) as usize % 720;
+            slots[i] = Some(r);
+            if r.azimuth_spacing_deg >= 1.0 {
+                slots[(i + 1) % 720] = Some(r);
+            }
+        }
+        Some(Self { slots })
+    }
+
+    pub fn cc(&self, azimuth_deg: f32, range_m: f32) -> Option<f32> {
+        let i = (azimuth_deg.rem_euclid(360.0) * 2.0) as usize % 720;
+        match self.slots[i]?.moment(MomentName::CorrelationCoefficient)?.gate_at(range_m)? {
+            Gate::Value(v) => Some(v),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,7 +206,9 @@ pub fn analyse(volume: &Volume, latitude: f64, longitude: f64) -> Lookup {
         range_folded: 0,
         precipitation: 0,
         reflectivity_unknown: 0,
+        non_weather: 0,
     };
+    let dual = DualPol::for_sweep(volume, sweep);
     let mut values = Vec::new();
     let mut nyquist: Option<f64> = None;
     // Angular half-width of the box; at close range, a wider wedge.
@@ -181,7 +232,17 @@ pub fn analyse(volume: &Volume, latitude: f64, longitude: f64) -> Lookup {
             match vel.gate(index) {
                 Some(Gate::Value(v)) => {
                     counts.valid += 1;
-                    match reflectivity(radial, vel.range_m(index)) {
+                    let range_m = vel.range_m(index);
+                    // With a dual-pol sweep, a gate needs a weather-like
+                    // correlation coefficient to count as precipitation.
+                    let not_weather = dual.as_ref().is_some_and(|d| {
+                        d.cc(radial.azimuth_deg, range_m)
+                            .is_none_or(|c| c < WEATHER_CC)
+                    });
+                    match reflectivity(radial, range_m) {
+                        Some(dbz) if dbz >= PRECIP_DBZ && not_weather => {
+                            counts.non_weather += 1
+                        }
                         Some(dbz) if dbz >= PRECIP_DBZ => counts.precipitation += 1,
                         Some(_) => {}
                         None => counts.reflectivity_unknown += 1,
@@ -231,6 +292,7 @@ pub fn analyse(volume: &Volume, latitude: f64, longitude: f64) -> Lookup {
         reading,
         toward_p90_ms,
         away_p90_ms,
+        dual_pol_checked: dual.is_some(),
     }))
 }
 
@@ -341,6 +403,8 @@ impl VelocityReport {
                 let mph = (median_ms.abs() * MS_TO_MPH).round();
                 let kind = if self.gates.precipitation * 2 >= self.gates.valid {
                     "Precipitation echoes"
+                } else if self.gates.non_weather * 2 >= self.gates.valid {
+                    "Non-weather echoes, such as birds, insects or ground clutter,"
                 } else if self.gates.reflectivity_unknown * 2 >= self.gates.valid {
                     "Echoes"
                 } else {

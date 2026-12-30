@@ -149,6 +149,14 @@ pub trait HttpClient: Send + Sync {
         Err(HttpError::MissingFixture(url.into()))
     }
 
+    /// The first `len` bytes of a binary resource, by HTTP Range request.
+    /// NEXRAD Level II volumes keep the lowest sweeps at the start, so a
+    /// prefix is enough. A server that ignores the range is cut off at `len`.
+    fn get_binary_prefix(&self, url: &str, len: usize) -> Result<Vec<u8>, HttpError> {
+        let _ = len;
+        Err(HttpError::MissingFixture(url.into()))
+    }
+
     /// GET a plain-text body (IEM AFOS text products).
     fn get_text(&self, url: &str) -> Result<String, HttpError> {
         let resp = self.send(&HttpRequest::new(url))?;
@@ -344,6 +352,34 @@ impl HttpClient for ReqwestClient {
                 message: "Response exceeds size limit".into(),
             });
         }
+        Ok(data)
+    }
+
+    fn get_binary_prefix(&self, url: &str, len: usize) -> Result<Vec<u8>, HttpError> {
+        use std::io::Read;
+        let response = self
+            .inner
+            .get(url)
+            .header("Range", format!("bytes=0-{}", len.saturating_sub(1)))
+            .send()
+            .map_err(|e| HttpError::Transport {
+                url: url.into(),
+                message: e.without_url().to_string(),
+            })?;
+        if !response.status().is_success() {
+            return Err(HttpError::Status {
+                url: url.into(),
+                status: response.status().as_u16(),
+            });
+        }
+        let mut data = Vec::new();
+        response
+            .take(len as u64)
+            .read_to_end(&mut data)
+            .map_err(|e| HttpError::Transport {
+                url: url.into(),
+                message: e.to_string(),
+            })?;
         Ok(data)
     }
 

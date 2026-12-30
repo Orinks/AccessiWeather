@@ -36,8 +36,8 @@ pub enum DecodeError {
     NoRadials,
 }
 
-/// What to keep while decoding. The defaults keep reflectivity, velocity and
-/// spectrum width from every sweep, out to the whole Doppler range.
+/// What to keep while decoding. The defaults keep reflectivity, velocity,
+/// spectrum width and correlation coefficient from every sweep, out to the whole Doppler range.
 #[derive(Debug, Clone)]
 pub struct DecodeLimits {
     /// Most bytes any one LDM record may decompress to.
@@ -58,7 +58,12 @@ impl Default for DecodeLimits {
             // A full super-resolution VCP 212 record is about 12 MB raw.
             max_record_bytes: 32 * 1024 * 1024,
             max_total_bytes: 256 * 1024 * 1024,
-            moments: vec![MomentName::Reflectivity, MomentName::Velocity, MomentName::SpectrumWidth],
+            moments: vec![
+                MomentName::Reflectivity,
+                MomentName::Velocity,
+                MomentName::SpectrumWidth,
+                MomentName::CorrelationCoefficient,
+            ],
             max_range_km: 460.0,
             max_elevation_number: None,
         }
@@ -209,6 +214,34 @@ pub struct Volume {
     /// The data stopped inside a record: a ranged download or a cut-off
     /// transfer. Sweeps read before that point are kept.
     pub truncated: bool,
+}
+
+impl Volume {
+    /// True once a sweep with velocity has received its end-of-elevation
+    /// radial, so the first Doppler cut is complete.
+    pub fn has_complete_velocity_sweep(&self) -> bool {
+        self.sweeps.iter().any(|s| {
+            s.has(MomentName::Velocity)
+                && s.radials.last().is_some_and(|r| matches!(r.status, 2 | 4))
+        })
+    }
+
+    /// Adds the radials of a later chunk of the same volume.
+    pub fn merge(&mut self, later: Volume) {
+        if self.icao.is_empty() {
+            self.icao = later.icao;
+        }
+        self.start = self.start.or(later.start);
+        self.vcp = self.vcp.or(later.vcp);
+        self.site = self.site.or(later.site);
+        self.decompressed_bytes += later.decompressed_bytes;
+        self.truncated |= later.truncated;
+        for sweep in later.sweeps {
+            for radial in sweep.radials {
+                push_radial(self, radial);
+            }
+        }
+    }
 }
 
 /// Decodes one Archive II file, or the bytes of real-time chunks appended in
