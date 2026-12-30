@@ -234,7 +234,7 @@ impl Level2 {
             // One cache entry per volume's first Doppler cut: shared by
             // every view and place near this radar until the TTL expires.
             let key = format!("{CHUNKS}/{first}#first-doppler-cut");
-            let cut = ctx.cache.get_or_fetch(&key, || {
+            let cut = ctx.cache.get_or_fetch(&key, true, || {
                 let mut all = Vec::new();
                 let mut seen: Option<Volume> = None;
                 for name in names.iter().take(MAX_CHUNKS) {
@@ -305,7 +305,7 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
         if ctx.cancelled() {
             return Err(Failure::Cancelled);
         }
-        let bytes = ctx.cache.get_or_fetch(&format!("{url}#bytes=0-{len}"), || {
+        let bytes = ctx.cache.get_or_fetch(&format!("{url}#bytes=0-{len}"), true, || {
             ctx.http
                 .get_binary_prefix(&url, len)
                 .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
@@ -487,6 +487,7 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
         farthest_km: farthest,
         points,
         landmark: None,
+        footprint: vec![],
         rate: None,
         intensity: None,
         max_dbz: Some(f64::from(max_dbz).round()),

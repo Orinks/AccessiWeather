@@ -25,6 +25,9 @@ type Layer<T> = Result<T, String>;
 pub(super) struct Snapshot {
     storms: Layer<Scan>,
     precipitation: Layer<Report>,
+    /// NEXRAD Level II reflectivity and radial velocity from the nearest US
+    /// radar, alongside the precipitation layer rather than instead of it.
+    doppler: Layer<Report>,
 }
 
 /// Both radar layers for `place`. Storm cells come from the live IEM table
@@ -38,6 +41,7 @@ pub(super) fn load(
 ) -> Snapshot {
     std::thread::scope(|scope| {
         let grid = scope.spawn(|| precipitation(http, place, clock, cache, cancel));
+        let velocity = scope.spawn(|| doppler(http, place, clock, cache, cancel));
         let mut storms = if clock.is_archived() {
             Err("Storm tracking is live only, so it is left out of this archived replay.".into())
         } else {
@@ -56,11 +60,38 @@ pub(super) fn load(
         if !cancel.load(Ordering::Acquire) {
             radar::add_landmarks(place, storms.as_mut().ok(), None);
         }
+        let doppler = velocity
+            .join()
+            .unwrap_or_else(|_| Err("Doppler velocity unavailable.".into()));
         Snapshot {
             storms,
             precipitation,
+            doppler,
         }
     })
+}
+
+fn doppler(
+    http: &dyn HttpClient,
+    place: &Location,
+    clock: Clock,
+    cache: &ScanCache,
+    cancel: &AtomicBool,
+) -> Layer<Report> {
+    use shared::RadarProvider;
+    let provider = aw_providers::nexrad_level2::shared_provider();
+    if provider.reach(place) == shared::Reach::Outside {
+        return Err("Doppler velocity comes from US NEXRAD radars, and none is in range here.".into());
+    }
+    let ctx = ScanContext {
+        http,
+        clock,
+        cancel,
+        cache,
+    };
+    provider
+        .scan(&ctx, place)
+        .map_err(|e| format!("Doppler velocity: {}", e.sentence()))
 }
 
 /// Whether any precipitation radar source covers `place`.
@@ -163,6 +194,7 @@ fn sample() -> Snapshot {
             incomplete: false,
         }),
         precipitation: Ok(report),
+        doppler: Err("The sample has no Doppler velocity.".into()),
     }
 }
 
@@ -173,6 +205,7 @@ enum RowKey {
     // Restore a spatial selection, without assuming a persistent track.
     Area(PrecipKind, Vec<u32>),
     Isolated(PrecipKind),
+    Doppler(String),
 }
 
 fn selection(keys: &[RowKey], previous: Option<&RowKey>) -> usize {
@@ -374,6 +407,27 @@ impl Radar {
                 }
             }
             Ok(_) => overview += "Precipitation scan expired. Refresh radar.",
+            Err(msg) => overview += msg,
+        }
+        overview += "\n\n";
+        match &snapshot.doppler {
+            Ok(report) if !expired(report, now) => {
+                overview += &shared::describe(report, &self.place, self.units, self.twelve);
+                for echo in &report.echoes {
+                    let radar = echo.radial.as_ref().map(|r| r.radar.clone()).unwrap_or_default();
+                    keys.push(RowKey::Doppler(radar));
+                    labels.push(format!("Doppler: {}", echo.label(self.units)));
+                    rows.push(format!(
+                        "{prefix}Doppler scan from {}. {}\n\nSource: {}. {}. {}",
+                        radar::local_time(report.scanned, &self.place, self.twelve),
+                        echo.details(report, self.units),
+                        report.source.attribution,
+                        report.source.licence,
+                        "Radial velocity is not a surface wind reading or a warning. Check official Weather Alerts."
+                    ));
+                }
+            }
+            Ok(_) => overview += "Doppler scan expired. Refresh radar.",
             Err(msg) => overview += msg,
         }
         rows[0] = format!(
@@ -606,6 +660,13 @@ impl Snapshot {
                 text += &shared::describe(report, place, Units::for_place(place), twelve);
             }
             Err(e) => text += e,
+        }
+        // Doppler adds to the precipitation layer; when it is missing the
+        // segment says nothing about it rather than repeat a failure.
+        if let Ok(report) = &self.doppler {
+            time = time.min(report.scanned);
+            text += "\n";
+            text += &shared::describe(report, place, Units::for_place(place), twelve);
         }
         (time, text, msg)
     }
