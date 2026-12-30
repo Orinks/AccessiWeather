@@ -734,6 +734,13 @@ impl Echo {
                 format!("about {:.0}", caps.resolution_km)
             }
         );
+        if report.source.id == "eccc-wms-region" {
+            s += " The map gives no regional rates or movement. Extent is limited to the mapped area.";
+            if self.points == 1 {
+                s += " A single point may be noise.";
+            }
+            return s;
+        }
         s += match (&self.rate, caps.rate, self.kind) {
             (Some(r), _, _) if !r.complete => {
                 " Rate is the peak over the covered part of this area at scan time."
@@ -827,6 +834,12 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
         (Coverage::None, _) => {
             s += "No radar coverage here, so precipitation is unknown.";
             return s;
+        }
+        (coverage, true) if report.source.id == "eccc-wms-region" => {
+            s += &format!("No precipitation types identified on the map within {radius}. Blank pixels do not confirm dry conditions.");
+            if matches!(coverage, Coverage::Partial { .. }) {
+                s += " Coverage is incomplete.";
+            }
         }
         (Coverage::Full, true) => {
             s += &format!("No precipitation detected within {radius}.");

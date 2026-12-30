@@ -20,6 +20,28 @@ fn feature(body: &str, layer: &str) -> Result<bool, Failure> {
     Err(invalid())
 }
 
+// GeoMet can return a nearby feature outside the requested image. Check
+// its actual cell center before using its value at the selected location.
+fn local(body: &str, place: &Location) -> Result<bool, Failure> {
+    let coordinate = |key: &str| {
+        body.lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix(key)?
+                    .strip_suffix('\'')?
+                    .parse::<f64>()
+                    .ok()
+            })
+            .filter(|x| x.is_finite())
+            .ok_or_else(invalid)
+    };
+    let (x, y) = (coordinate("x = '")?, coordinate("y = '")?);
+    if x.abs() > 180. || y.abs() > 90. {
+        return Err(invalid());
+    }
+    Ok(distance(place.latitude, place.longitude, y, x) * KM_PER_MILE <= 1.)
+}
+
 fn value(body: &str) -> Result<f64, Failure> {
     body.lines()
         .find_map(|line| {
@@ -53,7 +75,16 @@ pub(super) fn scan(
         );
         let bytes = ctx.get(&url, 16384)?;
         let body = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
-        Ok(feature(body, layer)?.then(|| body.to_owned()))
+        if !feature(body, layer)? {
+            return Ok(None);
+        }
+        let numeric = [Layer::Type, Layer::Rain, Layer::Snow]
+            .iter()
+            .any(|l| l.coverage_id() == layer);
+        if numeric && !local(body, place)? {
+            return Ok(None);
+        }
+        Ok(Some(body.to_owned()))
     };
     // Coverage polygons and the numeric grids are separate layers. A missing
     // feature on the type layer alone does not establish dry conditions.

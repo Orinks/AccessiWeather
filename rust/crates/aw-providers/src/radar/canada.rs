@@ -15,7 +15,7 @@
 //!   radars.
 //! - Every 6 minutes, available about 8 minutes after the valid time.
 //! - GeoMet returned a disabled WCS exception on 2026-12-30. In that case,
-//!   query exact-time WMS numeric point values and dynamic coverage instead.
+//!   combine WMS type and coverage maps with exact-time numeric point values.
 //!   The regional GeoTIFF path remains unverified with real ECCC grids.
 //! - Licence: ECCC Data Servers End-use Licence, with attribution
 //!   "Data Source: Environment and Climate Change Canada".
@@ -24,6 +24,8 @@
 mod geotiff;
 #[path = "canada/point.rs"]
 mod point;
+#[path = "canada/region.rs"]
+mod region;
 
 use super::shared::{
     freshness, Basis, Capabilities, Clock, Coverage, Echo, Failure, Freshness, Intensity,
@@ -265,7 +267,7 @@ fn scan_at(
     if rain.starts_with(b"<?xml")
         && String::from_utf8_lossy(&rain).contains("WCS request not enabled")
     {
-        return point::scan(ctx, place, at);
+        return region::scan(ctx, place, at);
     }
     GeoTiff::parse(&rain).map_err(|e| {
         Failure::Invalid(format!(
