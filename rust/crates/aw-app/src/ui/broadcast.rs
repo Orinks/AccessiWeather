@@ -1686,7 +1686,7 @@ mod tests {
         );
         assert!(
             radar.contains("Rain, nearest edge about 2 miles north-northwest")
-                && radar.contains("3 scans over 8 minutes suggest movement toward the east-southeast at about 10 miles per hour")
+                && radar.contains("3 scans over 8 minutes suggest movement roughly toward the east at about 10 miles per hour")
                 && radar.contains("its edge may pass near the location about 15 minutes after the scan"),
             "{radar}"
         );
