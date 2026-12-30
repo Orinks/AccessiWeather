@@ -8,6 +8,7 @@ pub mod current_location;
 pub mod environmental;
 pub mod geocoding;
 pub mod http;
+pub mod nexrad_level2;
 pub mod nws;
 pub mod openmeteo;
 pub mod pirateweather;

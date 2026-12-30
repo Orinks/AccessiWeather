@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, explore rain and snow near named communities, check estimated rainfall rates and possible movement and timing. Radar descriptions keep full community names such as Traverse City.
 - Local Radar and Local Broadcast now describe radar the same way and compare each NOAA scan with earlier ones automatically.
 - Radar now gives the rain rate at your location, flags areas where NOAA rates radar quality low, and falls back to NOAA's open data mirror.
+- Within range of a US NEXRAD radar, Local Radar and Local Broadcast now say whether precipitation near you moves toward or away from that radar, and how fast.
 - Closing Local Radar or stopping Local Broadcast now cancels a radar download mid-file instead of letting it finish.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.
