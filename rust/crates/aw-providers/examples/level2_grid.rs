@@ -3,7 +3,11 @@ use aw_providers::nexrad_level2::{decode, velocity};
 
 fn main() {
     let path = std::env::args().nth(1).unwrap();
-    let v = decode::decode(&std::fs::read(&path).unwrap(), &decode::DecodeLimits::default()).unwrap();
+    let v = decode::decode(
+        &std::fs::read(&path).unwrap(),
+        &decode::DecodeLimits::default(),
+    )
+    .unwrap();
     let s = v.site.unwrap();
     for dy in -6..=6 {
         for dx in -8..=8 {
@@ -16,7 +20,12 @@ fn main() {
                     velocity::Reading::NoEchoes => ".".into(),
                     velocity::Reading::RangeFolded => "RF".into(),
                 };
-                if tag != "." { println!("{lat:.2},{lon:.2} {tag} precip {}/{}", r.gates.precipitation, r.gates.valid); }
+                if tag != "." {
+                    println!(
+                        "{lat:.2},{lon:.2} {tag} precip {}/{}",
+                        r.gates.precipitation, r.gates.valid
+                    );
+                }
             }
         }
     }

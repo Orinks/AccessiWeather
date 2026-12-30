@@ -16,8 +16,8 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 
 use super::decode::{decode, DecodeLimits, Gate, MomentName, Volume};
 use super::velocity::{
-    analyse, DualPol, WEATHER_CC, angle_between, distance_km, lowest_velocity_sweep, Lookup, Reading,
-    VelocityReport, MAX_RANGE_KM, WINDOW_KM,
+    analyse, angle_between, distance_km, lowest_velocity_sweep, DualPol, Lookup, Reading,
+    VelocityReport, MAX_RANGE_KM, WEATHER_CC, WINDOW_KM,
 };
 use crate::radar::shared::{
     freshness, Basis, Capabilities, Clock, Coverage, Echo, Failure, PrecipKind, RadarProvider,
@@ -129,8 +129,8 @@ impl RadarProvider for Level2 {
         if self.reach(place) == Reach::Outside {
             return Err(Failure::OutsideCoverage);
         }
-        let (site, _) = nearest_site(place.latitude, place.longitude)
-            .ok_or(Failure::OutsideCoverage)?;
+        let (site, _) =
+            nearest_site(place.latitude, place.longitude).ok_or(Failure::OutsideCoverage)?;
         let bytes = match ctx.clock {
             Clock::Live => self.live(ctx, &site.icao)?,
             Clock::Archived(at) => archived(ctx, &site.icao, at)?,
@@ -172,13 +172,19 @@ fn wrap(n: i32) -> u16 {
 }
 
 impl Level2 {
-    fn first_key(&self, ctx: &ScanContext<'_>, icao: &str, dir: u16) -> Result<Option<String>, Failure> {
+    fn first_key(
+        &self,
+        ctx: &ScanContext<'_>,
+        icao: &str,
+        dir: u16,
+    ) -> Result<Option<String>, Failure> {
         let url = format!("{CHUNKS}/?list-type=2&max-keys=1&prefix={icao}/{dir}/");
         // Keys are ICAO/dir/YYYYMMDD-HHMMSS-NNN-X: compare by the time part.
-        Ok(list(ctx, &url)?
-            .into_iter()
-            .next()
-            .and_then(|k| k.split('/').nth(2).map(|t| t.get(..15).unwrap_or(t).to_string())))
+        Ok(list(ctx, &url)?.into_iter().next().and_then(|k| {
+            k.split('/')
+                .nth(2)
+                .map(|t| t.get(..15).unwrap_or(t).to_string())
+        }))
     }
 
     /// The newest volume directory: from the hint if it is still current,
@@ -257,7 +263,10 @@ impl Level2 {
                             }
                         }
                     }
-                    if seen.as_ref().is_some_and(Volume::has_complete_velocity_sweep) {
+                    if seen
+                        .as_ref()
+                        .is_some_and(Volume::has_complete_velocity_sweep)
+                    {
                         return Ok(all);
                     }
                 }
@@ -279,13 +288,21 @@ impl Level2 {
 fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<Vec<u8>>, Failure> {
     let mut best: Option<(NaiveDateTime, String)> = None;
     for day in [at, at - Duration::days(1)] {
-        let prefix = format!("{}/{icao}/{icao}{}_", day.format("%Y/%m/%d"), day.format("%Y%m%d"));
+        let prefix = format!(
+            "{}/{icao}/{icao}{}_",
+            day.format("%Y/%m/%d"),
+            day.format("%Y%m%d")
+        );
         for key in list(ctx, &format!("{ARCHIVE}/?list-type=2&prefix={prefix}"))? {
-            let Some(name) = key.rsplit('/').next() else { continue };
+            let Some(name) = key.rsplit('/').next() else {
+                continue;
+            };
             if !name.ends_with("_V06") && !name.ends_with("_V07") && !name.ends_with("_V08") {
                 continue;
             }
-            let Some(stamp) = name.get(4..19) else { continue };
+            let Some(stamp) = name.get(4..19) else {
+                continue;
+            };
             let Ok(t) = NaiveDateTime::parse_from_str(stamp, "%Y%m%d_%H%M%S") else {
                 continue;
             };
@@ -298,18 +315,22 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
         }
     }
     let (_, key) = best.ok_or_else(|| {
-        Failure::Unavailable(format!("No archived volume from radar {icao} before that time."))
+        Failure::Unavailable(format!(
+            "No archived volume from radar {icao} before that time."
+        ))
     })?;
     let url = format!("{ARCHIVE}/{key}");
     for len in ARCHIVE_PREFIXES {
         if ctx.cancelled() {
             return Err(Failure::Cancelled);
         }
-        let bytes = ctx.cache.get_or_fetch(&format!("{url}#bytes=0-{len}"), true, || {
-            ctx.http
-                .get_binary_prefix(&url, len)
-                .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
-        })?;
+        let bytes = ctx
+            .cache
+            .get_or_fetch(&format!("{url}#bytes=0-{len}"), true, || {
+                ctx.http
+                    .get_binary_prefix(&url, len)
+                    .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
+            })?;
         let done = decode(&bytes, &limits()).is_ok_and(|v| v.has_complete_velocity_sweep());
         if done || bytes.len() < len {
             return Ok(bytes);
@@ -326,13 +347,17 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
     let caps = capabilities();
     let sweep = lowest_velocity_sweep(volume)
         .ok_or_else(|| Failure::Unavailable("This radar volume has no Doppler scan.".into()))?;
-    let scanned = sweep.end().ok_or_else(|| Failure::Invalid("Radar scan has no time.".into()))?;
+    let scanned = sweep
+        .end()
+        .ok_or_else(|| Failure::Invalid("Radar scan has no time.".into()))?;
     let fresh = freshness(scanned, clock, &caps)?;
     let here = match analyse(volume, place.latitude, place.longitude) {
         Lookup::Report(r) => *r,
         Lookup::OutOfRange { .. } => return Err(Failure::OutsideCoverage),
         Lookup::NoVelocity { .. } => {
-            return Err(Failure::Unavailable("This radar volume has no Doppler scan.".into()))
+            return Err(Failure::Unavailable(
+                "This radar volume has no Doppler scan.".into(),
+            ))
         }
     };
     let echo = nearest_echo(volume, &here);
@@ -343,7 +368,8 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
         let at = if e.nearest_km <= WINDOW_KM {
             here.clone()
         } else {
-            let (lat, lon) = destination(place.latitude, place.longitude, e.bearing_deg, e.nearest_km);
+            let (lat, lon) =
+                destination(place.latitude, place.longitude, e.bearing_deg, e.nearest_km);
             match analyse(volume, lat, lon) {
                 Lookup::Report(r) => *r,
                 _ => here.clone(),
@@ -355,8 +381,8 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
         // Weak or non-precipitation echoes still carry velocity.
         notes.push(here.summary(&crate::radar::local_time(scanned, place, true), clock.now()));
     }
-    let complete = here.sweep_complete && !volume.truncated;
-    let coverage = if !complete {
+    // A ranged download ends inside a later sweep; only this sweep counts.
+    let coverage = if !here.sweep_complete {
         Coverage::Partial {
             covered: Some((sweep.radials.len() as f64 / 720.0).min(1.0)),
         }
@@ -387,7 +413,9 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
 fn radial_motion(r: &VelocityReport, at_place: bool) -> RadialMotion {
     let mut caveats = Vec::new();
     match &r.reading {
-        Reading::Consistent { possibly_aliased, .. } => {
+        Reading::Consistent {
+            possibly_aliased, ..
+        } => {
             if let Some(m) = r.motion_phrase() {
                 caveats.push(if at_place {
                     m
@@ -399,7 +427,9 @@ fn radial_motion(r: &VelocityReport, at_place: bool) -> RadialMotion {
                 caveats.push("Some values are near the radar's velocity limit and may be folded, so the direction is less certain".into());
             }
         }
-        Reading::Mixed { possibly_aliased, .. } => {
+        Reading::Mixed {
+            possibly_aliased, ..
+        } => {
             caveats.push("Strong motion toward and away from the radar sits close together, so there is no single direction. Check official warnings for what this means".into());
             if *possibly_aliased {
                 caveats.push("Some values may be folded".into());
@@ -441,15 +471,20 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
     let mut nearest: Option<(f64, f64)> = None;
     let (mut farthest, mut points, mut max_dbz) = (0.0_f64, 0usize, f32::NEG_INFINITY);
     let dual = DualPol::for_sweep(volume, sweep);
+    let mut rejected = 0usize;
     for radial in &sweep.radials {
         let az = f64::from(radial.azimuth_deg);
         if angle_between(az, azp) > half {
             continue;
         }
-        let Some(refl) = radial.moment(MomentName::Reflectivity) else { continue };
+        let Some(refl) = radial.moment(MomentName::Reflectivity) else {
+            continue;
+        };
         let (s, c) = (az.to_radians().sin(), az.to_radians().cos());
         for i in 0..refl.raw.len() {
-            let Some(Gate::Value(dbz)) = refl.gate(i) else { continue };
+            let Some(Gate::Value(dbz)) = refl.gate(i) else {
+                continue;
+            };
             if dbz < ECHO_DBZ {
                 continue;
             }
@@ -458,6 +493,7 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
                 d.cc(radial.azimuth_deg, refl.range_m(i))
                     .is_none_or(|cc| cc < WEATHER_CC)
             }) {
+                rejected += 1;
                 continue;
             }
             let rg = f64::from(refl.range_m(i)) / 1000.0;
@@ -480,6 +516,8 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
     }
     // A handful of gates is clutter or a speck, not an area.
     let (nearest_km, bearing_deg) = nearest.filter(|_| points >= 8)?;
+    // Share of strong-enough gates that passed the dual-pol weather check.
+    let quality = points as f64 / (points + rejected) as f64;
     Some(Echo {
         kind: PrecipKind::Precipitation,
         nearest_km,
@@ -490,6 +528,7 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
         footprint: vec![],
         rate: None,
         intensity: None,
+        quality: Some(quality),
         max_dbz: Some(f64::from(max_dbz).round()),
         motion: None,
         radial: None,
@@ -517,7 +556,9 @@ fn thousands(value: f64) -> String {
 mod tests {
     use super::*;
     use crate::http::{HttpClient, HttpError};
-    use crate::nexrad_level2::tests::{ARCHIVED, BATTLE_CREEK_MI, GRAND_RAPIDS_MI, JACKSON_MI, LIVE_CHUNKS};
+    use crate::nexrad_level2::tests::{
+        ARCHIVED, BATTLE_CREEK_MI, GRAND_RAPIDS_MI, JACKSON_MI, LIVE_CHUNKS,
+    };
     use crate::radar::shared::{describe, ScanCache, Units};
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
@@ -554,7 +595,12 @@ mod tests {
         }
         fn get_binary_prefix(&self, url: &str, len: usize) -> Result<Vec<u8>, HttpError> {
             self.log.lock().unwrap().push(format!("{url} prefix {len}"));
-            let b = &self.prefixes.iter().find(|(u, _)| u == url).ok_or(HttpError::MissingFixture(url.into()))?.1;
+            let b = &self
+                .prefixes
+                .iter()
+                .find(|(u, _)| u == url)
+                .ok_or(HttpError::MissingFixture(url.into()))?
+                .1;
             Ok(b[..b.len().min(len)].to_vec())
         }
     }
@@ -598,7 +644,12 @@ mod tests {
         let cache = ScanCache::default();
         let cancel = AtomicBool::new(false);
         let at: DateTime<Utc> = "2024-05-08T00:05:00Z".parse().unwrap();
-        let ctx = ScanContext { http: &http, clock: Clock::Archived(at), cancel: &cancel, cache: &cache };
+        let ctx = ScanContext {
+            http: &http,
+            clock: Clock::Archived(at),
+            cancel: &cancel,
+            cache: &cache,
+        };
         let jackson = place("Battle Creek", BATTLE_CREEK_MI);
         let report = Level2::default().scan(&ctx, &jackson).unwrap();
         assert_eq!(report.freshness, crate::radar::shared::Freshness::Archived);
@@ -610,18 +661,40 @@ mod tests {
         assert_eq!(r.radar, "KGRR");
         assert!(r.usable_fraction > 0.9, "{r:?}");
         let text = describe(&report, &jackson, Units::Imperial, true);
-        assert!(text.starts_with("Archived NOAA NEXRAD Doppler radar scan from May 7 at 8:03 PM EDT, not live."), "{text}");
+        assert!(
+            text.starts_with(
+                "Archived NOAA NEXRAD Doppler radar scan from May 7 at 8:03 PM EDT, not live."
+            ),
+            "{text}"
+        );
         assert!(text.contains("not total wind"), "{text}");
-        assert!(text.contains("Precipitation at or near the location, strongest return 58 dBZ"), "{text}");
-        assert!(text.contains("Little motion toward or away from the radar near you"), "{text}");
+        assert!(
+            text.contains("Precipitation at or near the location, strongest return 58 dBZ"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Little motion toward or away from the radar near you"),
+            "{text}"
+        );
         assert!(text.contains("not at the ground"), "{text}");
         // The later 00:09 volume was not used, and only one 3 MB prefix was read.
         let log = http.log.lock().unwrap().clone();
-        assert!(log.iter().any(|u| u.ends_with("000303_V06 prefix 3145728")), "{log:?}");
+        assert!(
+            log.iter().any(|u| u.ends_with("000303_V06 prefix 3145728")),
+            "{log:?}"
+        );
         assert!(!log.iter().any(|u| u.contains("000920")));
         // A second view of the same scan reuses the download.
         Level2::default().scan(&ctx, &jackson).unwrap();
-        assert_eq!(http.log.lock().unwrap().iter().filter(|u| u.contains(" prefix ")).count(), 1);
+        assert_eq!(
+            http.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|u| u.contains(" prefix "))
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -633,36 +706,74 @@ mod tests {
         let at: DateTime<Utc> = "2024-05-08T00:30:00Z".parse().unwrap();
         let mut fake = http;
         fake.binaries[0].1 = listing(&["2024/05/08/KGRR/KGRR20240508_000303_V06"]);
-        let ctx = ScanContext { http: &fake, clock: Clock::Archived(at), cancel: &cancel, cache: &cache };
-        assert!(matches!(Level2::default().scan(&ctx, &place("Battle Creek", BATTLE_CREEK_MI)), Err(Failure::Stale { .. })));
+        let ctx = ScanContext {
+            http: &fake,
+            clock: Clock::Archived(at),
+            cancel: &cancel,
+            cache: &cache,
+        };
+        assert!(matches!(
+            Level2::default().scan(&ctx, &place("Battle Creek", BATTLE_CREEK_MI)),
+            Err(Failure::Stale { .. })
+        ));
     }
 
     /// The captured live chunks split back into the files the bucket served.
     fn live_fake() -> Fake {
-        let sizes = [("001-S", 2388), ("002-I", 53233), ("003-I", 52564), ("004-I", 52443), ("005-I", 68533), ("006-I", 76248), ("007-I", 63018), ("008-I", 10544), ("009-I", 10752), ("010-I", 12015), ("011-I", 14252), ("012-I", 14720), ("013-I", 11992)];
+        let sizes = [
+            ("001-S", 2388),
+            ("002-I", 53233),
+            ("003-I", 52564),
+            ("004-I", 52443),
+            ("005-I", 68533),
+            ("006-I", 76248),
+            ("007-I", 63018),
+            ("008-I", 10544),
+            ("009-I", 10752),
+            ("010-I", 12015),
+            ("011-I", 14252),
+            ("012-I", 14720),
+            ("013-I", 11992),
+        ];
         let mut at = 0;
         let mut binaries = Vec::new();
         let mut names = Vec::new();
         for (suffix, len) in sizes {
             let name = format!("KGRR/431/20261229-235222-{suffix}");
-            binaries.push((format!("{CHUNKS}/{name}"), LIVE_CHUNKS[at..at + len].to_vec()));
+            binaries.push((
+                format!("{CHUNKS}/{name}"),
+                LIVE_CHUNKS[at..at + len].to_vec(),
+            ));
             names.push(name);
             at += len;
         }
         assert_eq!(at, LIVE_CHUNKS.len());
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        binaries.push((format!("{CHUNKS}/?list-type=2&prefix=KGRR/431/"), listing(&refs)));
+        binaries.push((
+            format!("{CHUNKS}/?list-type=2&prefix=KGRR/431/"),
+            listing(&refs),
+        ));
         // Directories 401 to 431 hold this cycle's volumes, 2 minutes apart.
         for dir in 401u32..=431 {
             let key = if dir == 431 {
                 names[0].clone()
             } else {
                 let m: u32 = (dir - 401) * 2;
-                format!("KGRR/{dir}/20261229-{:02}{:02}00-001-S", 22 + m / 60, m % 60)
+                format!(
+                    "KGRR/{dir}/20261229-{:02}{:02}00-001-S",
+                    22 + m / 60,
+                    m % 60
+                )
             };
-            binaries.push((format!("{CHUNKS}/?list-type=2&max-keys=1&prefix=KGRR/{dir}/"), listing(&[&key])));
+            binaries.push((
+                format!("{CHUNKS}/?list-type=2&max-keys=1&prefix=KGRR/{dir}/"),
+                listing(&[&key]),
+            ));
         }
-        Fake { binaries, ..Default::default() }
+        Fake {
+            binaries,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -670,7 +781,12 @@ mod tests {
         let http = live_fake();
         let cache = ScanCache::default();
         let cancel = AtomicBool::new(false);
-        let ctx = ScanContext { http: &http, clock: Clock::Live, cancel: &cancel, cache: &cache };
+        let ctx = ScanContext {
+            http: &http,
+            clock: Clock::Live,
+            cancel: &cancel,
+            cache: &cache,
+        };
         let provider = Level2::default();
         let bytes = provider.live(&ctx, "KGRR").unwrap();
         assert_eq!(bytes.len(), LIVE_CHUNKS.len());
@@ -682,13 +798,28 @@ mod tests {
         assert!(report.echoes.is_empty());
         let text = describe(&report, &gr, Units::Imperial, true);
         assert!(text.contains("No precipitation detected"), "{text}");
-        assert!(text.contains("shallow precipitation below it can be missed"), "{text}");
-        let searches = http.log.lock().unwrap().iter().filter(|u| u.contains("max-keys=1")).count();
+        assert!(
+            text.contains("shallow precipitation below it can be missed"),
+            "{text}"
+        );
+        let searches = http
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.contains("max-keys=1"))
+            .count();
         assert!(searches <= 20, "{searches}");
         // With the hint, the next scan needs two small listings, not a search.
         http.log.lock().unwrap().clear();
         provider.live(&ctx, "KGRR").unwrap();
-        let again = http.log.lock().unwrap().iter().filter(|u| u.contains("max-keys=1")).count();
+        let again = http
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.contains("max-keys=1"))
+            .count();
         assert!(again <= 8, "{again}");
     }
 
@@ -698,8 +829,16 @@ mod tests {
         let mut http = live_fake();
         http.cancel_after = Some((3, &FLAG));
         let cache = ScanCache::default();
-        let ctx = ScanContext { http: &http, clock: Clock::Live, cancel: &FLAG, cache: &cache };
-        assert_eq!(Level2::default().scan(&ctx, &place("Grand Rapids", GRAND_RAPIDS_MI)), Err(Failure::Cancelled));
+        let ctx = ScanContext {
+            http: &http,
+            clock: Clock::Live,
+            cancel: &FLAG,
+            cache: &cache,
+        };
+        assert_eq!(
+            Level2::default().scan(&ctx, &place("Grand Rapids", GRAND_RAPIDS_MI)),
+            Err(Failure::Cancelled)
+        );
         assert!(http.log.lock().unwrap().len() <= 4);
     }
 
@@ -708,12 +847,30 @@ mod tests {
         let p = Level2::default();
         assert_eq!(p.reach(&place("Jackson", JACKSON_MI)), Reach::Covered);
         // Jackson is nearer Detroit's radar than Grand Rapids'.
-        assert_eq!(nearest_site(JACKSON_MI.0, JACKSON_MI.1).unwrap().0.icao, "KDTX");
-        assert_eq!(nearest_site(BATTLE_CREEK_MI.0, BATTLE_CREEK_MI.1).unwrap().0.icao, "KGRR");
+        assert_eq!(
+            nearest_site(JACKSON_MI.0, JACKSON_MI.1).unwrap().0.icao,
+            "KDTX"
+        );
+        assert_eq!(
+            nearest_site(BATTLE_CREEK_MI.0, BATTLE_CREEK_MI.1)
+                .unwrap()
+                .0
+                .icao,
+            "KGRR"
+        );
         // Toronto is about 100 km from KBUF.
-        assert_eq!(p.reach(&Location::new("Toronto", 43.65, -79.38)), Reach::Covered);
-        assert_eq!(p.reach(&Location::new("London", 51.5, -0.12)), Reach::Outside);
-        assert_eq!(p.reach(&Location::new("Paris", 48.85, 2.35)), Reach::Outside);
+        assert_eq!(
+            p.reach(&Location::new("Toronto", 43.65, -79.38)),
+            Reach::Covered
+        );
+        assert_eq!(
+            p.reach(&Location::new("London", 51.5, -0.12)),
+            Reach::Outside
+        );
+        assert_eq!(
+            p.reach(&Location::new("Paris", 48.85, 2.35)),
+            Reach::Outside
+        );
         assert_eq!(sites().len(), 157);
         assert_eq!(nearest_site(40.71, -74.0).unwrap().0.icao, "KDIX");
     }

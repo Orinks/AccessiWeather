@@ -8,7 +8,12 @@ fn main() {
     let v = decode(&bytes, &DecodeLimits::default()).expect("decode");
     println!(
         "{} start {:?} vcp {:?} site {:?} decompressed {} bytes in {:?}",
-        v.icao, v.start, v.vcp, v.site, v.decompressed_bytes, t.elapsed()
+        v.icao,
+        v.start,
+        v.vcp,
+        v.site,
+        v.decompressed_bytes,
+        t.elapsed()
     );
     for s in &v.sweeps {
         let r0 = &s.radials[0];

@@ -125,13 +125,16 @@ impl<'a> DualPol<'a> {
             .sweeps
             .iter()
             .filter(|s| {
-                (s.elevation_deg() - angle).abs() < 0.2
-                    && s.has(MomentName::CorrelationCoefficient)
+                (s.elevation_deg() - angle).abs() < 0.2 && s.has(MomentName::CorrelationCoefficient)
             })
             .min_by_key(|s| {
                 (i32::from(s.elevation_number) - i32::from(doppler.elevation_number)).abs()
             })
-            .or_else(|| doppler.has(MomentName::CorrelationCoefficient).then_some(doppler))?;
+            .or_else(|| {
+                doppler
+                    .has(MomentName::CorrelationCoefficient)
+                    .then_some(doppler)
+            })?;
         let mut slots = vec![None; 720];
         for r in &source.radials {
             let i = ((r.azimuth_deg.rem_euclid(360.0)) * 2.0) as usize % 720;
@@ -145,7 +148,10 @@ impl<'a> DualPol<'a> {
 
     pub fn cc(&self, azimuth_deg: f32, range_m: f32) -> Option<f32> {
         let i = (azimuth_deg.rem_euclid(360.0) * 2.0) as usize % 720;
-        match self.slots[i]?.moment(MomentName::CorrelationCoefficient)?.gate_at(range_m)? {
+        match self.slots[i]?
+            .moment(MomentName::CorrelationCoefficient)?
+            .gate_at(range_m)?
+        {
             Gate::Value(v) => Some(v),
             _ => None,
         }
@@ -155,9 +161,14 @@ impl<'a> DualPol<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lookup {
     /// The place is beyond [`MAX_RANGE_KM`] of this radar.
-    OutOfRange { radar: String, range_km: f64 },
+    OutOfRange {
+        radar: String,
+        range_km: f64,
+    },
     /// The volume had no velocity sweep, or no site position.
-    NoVelocity { radar: String },
+    NoVelocity {
+        radar: String,
+    },
     Report(Box<VelocityReport>),
 }
 
@@ -240,9 +251,7 @@ pub fn analyse(volume: &Volume, latitude: f64, longitude: f64) -> Lookup {
                             .is_none_or(|c| c < WEATHER_CC)
                     });
                     match reflectivity(radial, range_m) {
-                        Some(dbz) if dbz >= PRECIP_DBZ && not_weather => {
-                            counts.non_weather += 1
-                        }
+                        Some(dbz) if dbz >= PRECIP_DBZ && not_weather => counts.non_weather += 1,
                         Some(dbz) if dbz >= PRECIP_DBZ => counts.precipitation += 1,
                         Some(_) => {}
                         None => counts.reflectivity_unknown += 1,
@@ -259,7 +268,13 @@ pub fn analyse(volume: &Volume, latitude: f64, longitude: f64) -> Lookup {
     let tail = |inbound: bool| -> Option<f64> {
         let mut side: Vec<f64> = values
             .iter()
-            .filter(|v| if inbound { **v <= -SLOW_MS } else { **v >= SLOW_MS })
+            .filter(|v| {
+                if inbound {
+                    **v <= -SLOW_MS
+                } else {
+                    **v >= SLOW_MS
+                }
+            })
             .map(|v| v.abs())
             .collect();
         if !enough || (side.len() as f64) < 0.1 * values.len() as f64 {
@@ -271,9 +286,9 @@ pub fn analyse(volume: &Volume, latitude: f64, longitude: f64) -> Lookup {
     let (toward_p90_ms, away_p90_ms) = (tail(true), tail(false));
     let r_m = range_km * 1000.0;
     let ke_a = EFFECTIVE_EARTH * EARTH_RADIUS_KM * 1000.0;
-    let beam_height_m = (r_m.powi(2) + ke_a.powi(2) + 2.0 * r_m * ke_a * elevation_deg.to_radians().sin())
-        .sqrt()
-        - ke_a;
+    let beam_height_m =
+        (r_m.powi(2) + ke_a.powi(2) + 2.0 * r_m * ke_a * elevation_deg.to_radians().sin()).sqrt()
+            - ke_a;
     let last = sweep.radials.last();
     Lookup::Report(Box::new(VelocityReport {
         radar,

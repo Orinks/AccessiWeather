@@ -81,7 +81,9 @@ fn doppler(
     use shared::RadarProvider;
     let provider = aw_providers::nexrad_level2::shared_provider();
     if provider.reach(place) == shared::Reach::Outside {
-        return Err("Doppler velocity comes from US NEXRAD radars, and none is in range here.".into());
+        return Err(
+            "Doppler velocity comes from US NEXRAD radars, and none is in range here.".into(),
+        );
     }
     let ctx = ScanContext {
         http,
@@ -414,7 +416,11 @@ impl Radar {
             Ok(report) if !expired(report, now) => {
                 overview += &shared::describe(report, &self.place, self.units, self.twelve);
                 for echo in &report.echoes {
-                    let radar = echo.radial.as_ref().map(|r| r.radar.clone()).unwrap_or_default();
+                    let radar = echo
+                        .radial
+                        .as_ref()
+                        .map(|r| r.radar.clone())
+                        .unwrap_or_default();
                     keys.push(RowKey::Doppler(radar));
                     labels.push(format!("Doppler: {}", echo.label(self.units)));
                     rows.push(format!(
@@ -768,6 +774,35 @@ mod tests {
         assert!(
             msg.contains("Partial") && text.contains("hail") && text.contains("Grid unavailable")
         );
+    }
+
+    #[test]
+    fn broadcast_adds_doppler_after_precipitation_and_skips_it_when_missing() {
+        use aw_providers::nexrad_level2::{decode, provider};
+        let bytes = include_bytes!(
+            "../../../../testdata/radar/level2/KGRR20240508_000303_V06_doppler05.ar2"
+        );
+        let volume = decode::decode(bytes, &decode::DecodeLimits::default()).unwrap();
+        let mut place = Location::new("Battle Creek", 42.3212, -85.1797).with_country("US");
+        place.timezone = Some("America/Detroit".into());
+        let at: DateTime<Utc> = "2024-05-08T00:05:00Z".parse().unwrap();
+        let report = provider::build_report(&volume, &place, Clock::Archived(at)).unwrap();
+        let mut snapshot = sample();
+        snapshot.doppler = Ok(report);
+        let (time, text, _) = snapshot.broadcast(&place, true, Clock::Archived(at));
+        let grid = text.find("Rain").unwrap();
+        let doppler = text
+            .find("Archived NOAA NEXRAD Doppler radar scan")
+            .unwrap();
+        assert!(grid < doppler, "{text}");
+        assert!(
+            text.contains("not total wind") && text.contains("KGRR"),
+            "{text}"
+        );
+        assert!(time < "2024-05-08T00:03:45Z".parse::<DateTime<Utc>>().unwrap());
+        snapshot.doppler = Err("Doppler velocity: Radar check stopped.".into());
+        let (_, text, _) = snapshot.broadcast(&place, true, Clock::Live);
+        assert!(!text.contains("Doppler"), "{text}");
     }
 
     #[test]

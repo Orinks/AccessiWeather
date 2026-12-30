@@ -475,8 +475,10 @@ fn read_moment(block: &[u8], code: &[u8], limits: &DecodeLimits) -> Option<Momen
         8 => data.get(..keep)?.iter().map(|b| u16::from(*b)).collect(),
         16 => data
             .get(..keep * 2)?
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
             .collect(),
         _ => return None,
     };
@@ -495,9 +497,8 @@ fn julian_time(days: u32, ms: u32) -> Option<DateTime<Utc>> {
     if days == 0 || ms > 86_400_000 {
         return None;
     }
-    let date = NaiveDate::from_ymd_opt(1970, 1, 1)?.checked_add_days(chrono::Days::new(
-        u64::from(days) - 1,
-    ))?;
+    let date = NaiveDate::from_ymd_opt(1970, 1, 1)?
+        .checked_add_days(chrono::Days::new(u64::from(days) - 1))?;
     let midnight = Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?);
     Some(midnight + Duration::milliseconds(i64::from(ms)))
 }
@@ -545,11 +546,17 @@ mod tests {
 
     #[test]
     fn garbage_is_rejected_without_panicking() {
-        assert_eq!(decode(b"hello", &DecodeLimits::default()), Err(DecodeError::NotLevel2));
+        assert_eq!(
+            decode(b"hello", &DecodeLimits::default()),
+            Err(DecodeError::NotLevel2)
+        );
         let mut header = b"AR2V0006.001".to_vec();
         header.extend_from_slice(&[0; 8]);
         header.extend_from_slice(b"KGRR");
-        assert_eq!(decode(&header, &DecodeLimits::default()), Err(DecodeError::NoRadials));
+        assert_eq!(
+            decode(&header, &DecodeLimits::default()),
+            Err(DecodeError::NoRadials)
+        );
         let mut bad = header.clone();
         bad.extend_from_slice(&100i32.to_be_bytes());
         bad.extend_from_slice(b"BZh9");

@@ -9,7 +9,10 @@ fn main() {
     match velocity::analyse(&v, lat, lon) {
         velocity::Lookup::Report(r) => {
             println!("{:?}\n{:?}", r.gates, r.reading);
-            println!("{}", r.summary(&r.scanned.format("%H:%M UTC").to_string(), r.scanned));
+            println!(
+                "{}",
+                r.summary(&r.scanned.format("%H:%M UTC").to_string(), r.scanned)
+            );
         }
         other => println!("{other:?}"),
     }

@@ -2,7 +2,9 @@
 //! `testdata/radar/level2/README.md` for provenance. Tests marked synthetic
 //! build radials by hand to reach cases the archive files don't show.
 
-use super::decode::{decode, DecodeLimits, Gate, Moment, MomentName, Radial, SiteLocation, Sweep, Volume};
+use super::decode::{
+    decode, DecodeLimits, Gate, Moment, MomentName, Radial, SiteLocation, Sweep, Volume,
+};
 use super::velocity::{analyse, Direction, Lookup, Reading, VelocityReport};
 use chrono::{Duration, TimeZone, Utc};
 
@@ -26,14 +28,20 @@ fn report(volume: &Volume, at: (f64, f64)) -> VelocityReport {
 fn archived_volume_decodes_with_site_and_doppler_sweep() {
     let v = decode(ARCHIVED, &DecodeLimits::default()).unwrap();
     assert_eq!(v.icao, "KGRR");
-    assert_eq!(v.start, Some(Utc.with_ymd_and_hms(2024, 5, 8, 0, 3, 3).unwrap() + Duration::milliseconds(270)));
+    assert_eq!(
+        v.start,
+        Some(Utc.with_ymd_and_hms(2024, 5, 8, 0, 3, 3).unwrap() + Duration::milliseconds(270))
+    );
     assert_eq!(v.vcp, Some(212));
     let site = v.site.unwrap();
     assert!((site.latitude - 42.8939).abs() < 1e-3 && (site.longitude + 85.5449).abs() < 1e-3);
     // Surveillance cut (dual-pol, no velocity) then the Doppler cut, each
     // 240 of 720 radials: the fixture keeps two whole records of each.
     assert_eq!(v.sweeps.len(), 2);
-    assert!(v.sweeps[0].has(MomentName::CorrelationCoefficient) && !v.sweeps[0].has(MomentName::Velocity));
+    assert!(
+        v.sweeps[0].has(MomentName::CorrelationCoefficient)
+            && !v.sweeps[0].has(MomentName::Velocity)
+    );
     let s = &v.sweeps[1];
     assert_eq!((s.elevation_number, s.radials.len()), (2, 240));
     assert!(s.has(MomentName::Velocity) && s.has(MomentName::Reflectivity));
@@ -41,7 +49,10 @@ fn archived_volume_decodes_with_site_and_doppler_sweep() {
     assert_eq!(r.nyquist_ms, Some(25.6));
     assert!(v.has_complete_velocity_sweep());
     let vel = r.moment(MomentName::Velocity).unwrap();
-    assert_eq!((vel.first_gate_m, vel.gate_spacing_m, vel.raw.len()), (2125.0, 250.0, 1192));
+    assert_eq!(
+        (vel.first_gate_m, vel.gate_spacing_m, vel.raw.len()),
+        (2125.0, 250.0, 1192)
+    );
     assert!(!v.truncated);
 }
 
@@ -51,7 +62,12 @@ fn archived_rain_near_jackson_moves_away_from_the_radar() {
     let r = report(&v, JACKSON_MI);
     assert!(r.sweep_complete);
     assert!((r.range_km - 117.0).abs() < 2.0, "{}", r.range_km);
-    let Reading::Consistent { median_ms, possibly_aliased, .. } = r.reading else {
+    let Reading::Consistent {
+        median_ms,
+        possibly_aliased,
+        ..
+    } = r.reading
+    else {
         panic!("{:?}", r.reading)
     };
     assert!((4.0..5.0).contains(&median_ms), "{median_ms}");
@@ -62,17 +78,28 @@ fn archived_rain_near_jackson_moves_away_from_the_radar() {
     let at = r.scanned;
     let text = r.summary("8:03 PM EDT", at);
     assert!(text.contains("73 miles northwest of you"), "{text}");
-    assert!(text.contains("moving away from the radar at about 10 miles per hour"), "{text}");
+    assert!(
+        text.contains("moving away from the radar at about 10 miles per hour"),
+        "{text}"
+    );
     assert!(text.contains("pointing southeast"), "{text}");
-    assert!(text.contains("not a surface wind reading and not a warning"), "{text}");
+    assert!(
+        text.contains("not a surface wind reading and not a warning"),
+        "{text}"
+    );
     assert!(!text.contains("minutes old"));
-    assert!(r.summary("x", at + Duration::minutes(20)).contains("20 minutes old"));
+    assert!(r
+        .summary("x", at + Duration::minutes(20))
+        .contains("20 minutes old"));
 }
 
 #[test]
 fn live_clear_air_chunks_are_no_echoes_never_dry() {
     let v = decode(LIVE_CHUNKS, &DecodeLimits::default()).unwrap();
-    assert_eq!(v.start.unwrap().format("%Y%m%d%H%M%S").to_string(), "20261229235222");
+    assert_eq!(
+        v.start.unwrap().format("%Y%m%d%H%M%S").to_string(),
+        "20261229235222"
+    );
     assert_eq!(v.vcp, Some(35));
     let r = report(&v, GRAND_RAPIDS_MI);
     assert_eq!(r.reading, Reading::NoEchoes);
@@ -86,7 +113,10 @@ fn live_clear_air_chunks_are_no_echoes_never_dry() {
 fn far_places_are_out_of_range() {
     let v = decode(ARCHIVED, &DecodeLimits::default()).unwrap();
     // Denver.
-    assert!(matches!(analyse(&v, 39.74, -104.99), Lookup::OutOfRange { .. }));
+    assert!(matches!(
+        analyse(&v, 39.74, -104.99),
+        Lookup::OutOfRange { .. }
+    ));
 }
 
 #[test]
@@ -104,16 +134,28 @@ fn a_cut_off_download_keeps_what_arrived_and_says_incomplete() {
 
 #[test]
 fn limits_bound_range_and_decompression() {
-    let small = DecodeLimits { max_range_km: 50.0, ..Default::default() };
+    let small = DecodeLimits {
+        max_range_km: 50.0,
+        ..Default::default()
+    };
     let v = decode(ARCHIVED, &small).unwrap();
     let vel = v.sweeps[1].radials[0].moment(MomentName::Velocity).unwrap();
     assert!(vel.range_m(vel.raw.len() - 1) <= 50_000.0);
-    let tight = DecodeLimits { max_record_bytes: 100_000, ..Default::default() };
+    let tight = DecodeLimits {
+        max_record_bytes: 100_000,
+        ..Default::default()
+    };
     assert!(decode(ARCHIVED, &tight).is_err());
-    let first = DecodeLimits { max_elevation_number: Some(1), ..Default::default() };
+    let first = DecodeLimits {
+        max_elevation_number: Some(1),
+        ..Default::default()
+    };
     let v = decode(ARCHIVED, &first).unwrap();
     assert!(v.sweeps.iter().all(|s| s.elevation_number == 1));
-    assert!(matches!(analyse(&v, JACKSON_MI.0, JACKSON_MI.1), Lookup::NoVelocity { .. }));
+    assert!(matches!(
+        analyse(&v, JACKSON_MI.0, JACKSON_MI.1),
+        Lookup::NoVelocity { .. }
+    ));
 }
 
 /// Synthetic: one sweep of 360 one-degree radials, every gate `v(azimuth, range)`.
@@ -150,8 +192,15 @@ fn synthetic(v: impl Fn(f32, f32) -> u16, nyquist: f32) -> Volume {
         icao: "KTST".into(),
         start: Some(time),
         vcp: Some(212),
-        site: Some(SiteLocation { latitude: 40.0, longitude: -90.0, antenna_height_m: 200.0 }),
-        sweeps: vec![Sweep { elevation_number: 2, radials }],
+        site: Some(SiteLocation {
+            latitude: 40.0,
+            longitude: -90.0,
+            antenna_height_m: 200.0,
+        }),
+        sweeps: vec![Sweep {
+            elevation_number: 2,
+            radials,
+        }],
         decompressed_bytes: 0,
         truncated: false,
     }
@@ -166,9 +215,16 @@ fn synthetic_side_by_side_inbound_and_outbound_is_mixed_not_interpreted() {
     // A place 50 km due east; azimuths north of 90 degrees inbound, south outbound.
     let v = synthetic(|az, _| if az < 90.0 { raw(-20.0) } else { raw(20.0) }, 30.0);
     let r = report(&v, (40.0, -90.0 + 50.0 / 85.0));
-    assert!(matches!(r.reading, Reading::Mixed { .. }), "{:?}", r.reading);
+    assert!(
+        matches!(r.reading, Reading::Mixed { .. }),
+        "{:?}",
+        r.reading
+    );
     let text = r.summary("x", r.scanned);
-    assert!(text.contains("no single direction") && text.contains("official warnings"), "{text}");
+    assert!(
+        text.contains("no single direction") && text.contains("official warnings"),
+        "{text}"
+    );
     assert!(!text.to_lowercase().contains("tornado") && !text.contains("rotation"));
     assert!(r.toward_p90_ms.is_some() && r.away_p90_ms.is_some());
 }
@@ -177,10 +233,21 @@ fn synthetic_side_by_side_inbound_and_outbound_is_mixed_not_interpreted() {
 fn synthetic_values_near_nyquist_are_flagged_as_possibly_folded() {
     let v = synthetic(|_, _| raw(-24.0), 25.0);
     let r = report(&v, (40.0, -90.0 + 50.0 / 85.0));
-    assert!(matches!(r.reading, Reading::Consistent { possibly_aliased: true, .. }));
+    assert!(matches!(
+        r.reading,
+        Reading::Consistent {
+            possibly_aliased: true,
+            ..
+        }
+    ));
     assert_eq!(r.direction(), Some(Direction::TowardRadar));
     let text = r.summary("x", r.scanned);
-    assert!(text.contains("toward the radar") && text.contains("pointing west") && text.contains("may be folded"), "{text}");
+    assert!(
+        text.contains("toward the radar")
+            && text.contains("pointing west")
+            && text.contains("may be folded"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -188,7 +255,16 @@ fn synthetic_range_folded_area_is_unknown() {
     let v = synthetic(|_, _| 1, 25.0);
     let r = report(&v, (40.0, -89.4));
     assert_eq!(r.reading, Reading::RangeFolded);
-    assert!(r.summary("x", r.scanned).contains("motion there is unknown"));
-    assert_eq!(super::decode::Gate::RangeFolded, v.sweeps[0].radials[0].moment(MomentName::Velocity).unwrap().gate(0).unwrap());
+    assert!(r
+        .summary("x", r.scanned)
+        .contains("motion there is unknown"));
+    assert_eq!(
+        super::decode::Gate::RangeFolded,
+        v.sweeps[0].radials[0]
+            .moment(MomentName::Velocity)
+            .unwrap()
+            .gate(0)
+            .unwrap()
+    );
     let _ = Gate::BelowThreshold;
 }
