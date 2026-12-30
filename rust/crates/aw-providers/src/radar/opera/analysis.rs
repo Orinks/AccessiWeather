@@ -164,6 +164,15 @@ pub fn analyse(scans: &[Composite], radius_km: f64) -> Analysis {
                 farthest_km: farthest,
                 points: cells.len(),
                 landmark: None,
+                // Absolute grid cells, stable between refreshes of the same grid.
+                footprint: cells
+                    .iter()
+                    .map(|&i| {
+                        let r = scan.row0 + (i / scan.cols) as i64;
+                        let c = scan.col0 + (i % scan.cols) as i64;
+                        (r * scan.grid.xsize as i64 + c) as u32
+                    })
+                    .collect(),
                 rate,
                 intensity: None,
                 max_dbz,
@@ -349,7 +358,7 @@ fn motion_of(scans: &[Composite], cells: &[usize], geo: &Geometry) -> Option<Tra
         let (dr, dc) = displacement(older, newer, cells, max_shift)?;
         vectors.push((dr, dc, hours));
     }
-    // Convert grid shifts to kilometres east and north at the echo, using the
+    // Convert grid shifts to kilometers east and north at the echo, using the
     // projected positions of the echo's centre cell and the shifted cell.
     let centre = cells[cells.len() / 2];
     let (r, c) = ((centre / newest.cols) as i64, (centre % newest.cols) as i64);
@@ -438,7 +447,7 @@ fn arrival(
         return None;
     }
     Some(format!(
-        "On this track it would pass about {:.0} kilometres to the {} of the location",
+        "On this track it would pass about {:.0} kilometers to the {} of the location",
         d,
         super::super::compass(bearing_of(east, north))
     ))

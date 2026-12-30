@@ -204,7 +204,7 @@ fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
         text.starts_with("Archived EUMETNET OPERA scan from December 29 at 19:20"),
         "{text}"
     );
-    assert!(text.contains("kilometres"), "{text}");
+    assert!(text.contains("kilometers"), "{text}");
     assert!(text.contains("Coverage is incomplete"), "{text}");
     assert!(
         text.contains("does not say whether it is rain or snow"),
