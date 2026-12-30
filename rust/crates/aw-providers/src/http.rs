@@ -152,9 +152,28 @@ pub trait HttpClient: Send + Sync {
     /// The first `len` bytes of a binary resource, by HTTP Range request.
     /// NEXRAD Level II volumes keep the lowest sweeps at the start, so a
     /// prefix is enough. A server that ignores the range is cut off at `len`.
-    fn get_binary_prefix(&self, url: &str, len: usize) -> Result<Vec<u8>, HttpError> {
-        let _ = len;
+    /// Like `get_binary_until`, it stops mid-transfer once `cancel` is set.
+    fn get_binary_prefix(
+        &self,
+        url: &str,
+        len: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, HttpError> {
+        let _ = (len, cancel);
         Err(HttpError::MissingFixture(url.into()))
+    }
+
+    /// `get_binary` that gives up mid-transfer once `cancel` is set, so a
+    /// closed dialog doesn't keep a large scan downloading. Clients that
+    /// can't stop a transfer fall back to `get_binary`.
+    fn get_binary_until(
+        &self,
+        url: &str,
+        limit: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, HttpError> {
+        let _ = cancel;
+        self.get_binary(url, limit)
     }
 
     /// GET a plain-text body (IEM AFOS text products).
@@ -323,7 +342,17 @@ impl HttpClient for ReqwestClient {
     }
 
     fn get_binary(&self, url: &str, limit: usize) -> Result<Vec<u8>, HttpError> {
+        self.get_binary_until(url, limit, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    fn get_binary_until(
+        &self,
+        url: &str,
+        limit: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, HttpError> {
         use std::io::Read;
+        use std::sync::atomic::Ordering;
         let response = self
             .inner
             .get(url)
@@ -339,13 +368,24 @@ impl HttpClient for ReqwestClient {
             });
         }
         let mut data = Vec::new();
-        response
-            .take((limit as u64).saturating_add(1))
-            .read_to_end(&mut data)
-            .map_err(|e| HttpError::Transport {
+        let mut body = response.take((limit as u64).saturating_add(1));
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(HttpError::Transport {
+                    url: url.into(),
+                    message: "Cancelled".into(),
+                });
+            }
+            let n = body.read(&mut chunk).map_err(|e| HttpError::Transport {
                 url: url.into(),
                 message: e.to_string(),
             })?;
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..n]);
+        }
         if data.len() > limit {
             return Err(HttpError::Transport {
                 url: url.into(),
@@ -355,8 +395,14 @@ impl HttpClient for ReqwestClient {
         Ok(data)
     }
 
-    fn get_binary_prefix(&self, url: &str, len: usize) -> Result<Vec<u8>, HttpError> {
+    fn get_binary_prefix(
+        &self,
+        url: &str,
+        len: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, HttpError> {
         use std::io::Read;
+        use std::sync::atomic::Ordering;
         let response = self
             .inner
             .get(url)
@@ -373,13 +419,24 @@ impl HttpClient for ReqwestClient {
             });
         }
         let mut data = Vec::new();
-        response
-            .take(len as u64)
-            .read_to_end(&mut data)
-            .map_err(|e| HttpError::Transport {
+        let mut body = response.take(len as u64);
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(HttpError::Transport {
+                    url: url.into(),
+                    message: "Cancelled".into(),
+                });
+            }
+            let n = body.read(&mut chunk).map_err(|e| HttpError::Transport {
                 url: url.into(),
                 message: e.to_string(),
             })?;
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..n]);
+        }
         Ok(data)
     }
 
@@ -617,6 +674,96 @@ pub fn get_typed<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_download_stops_mid_transfer_when_cancelled() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/scan.grib2.gz", server.local_addr().unwrap());
+        // A slow server: a megabyte promised, a kilobyte every 100 ms.
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent.clone();
+        std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = s.read(&mut req);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nContent-Type: application/octet-stream\r\n\r\n",
+            );
+            for _ in 0..1000 {
+                if s.write_all(&[7u8; 1000]).is_err() {
+                    break;
+                }
+                counter.fetch_add(1000, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            flag.store(true, Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let result = ReqwestClient::new()
+            .unwrap()
+            .get_binary_until(&url, 2_000_000, &cancel);
+        let took = started.elapsed();
+        assert!(
+            matches!(&result, Err(HttpError::Transport { message, .. }) if message == "Cancelled"),
+            "{result:?}"
+        );
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert!(sent.load(Ordering::Relaxed) < 100_000);
+    }
+
+    #[test]
+    fn range_download_stops_mid_transfer_when_cancelled() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/KGRR_V06", server.local_addr().unwrap());
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent.clone();
+        std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let n = s.read(&mut req).unwrap_or(0);
+            assert!(String::from_utf8_lossy(&req[..n])
+                .to_ascii_lowercase()
+                .contains("range: bytes=0-2999999"));
+            let _ = s.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3000000\r\nContent-Type: application/octet-stream\r\n\r\n",
+            );
+            for _ in 0..3000 {
+                if s.write_all(&[7u8; 1000]).is_err() {
+                    break;
+                }
+                counter.fetch_add(1000, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            flag.store(true, Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let result = ReqwestClient::new()
+            .unwrap()
+            .get_binary_prefix(&url, 3_000_000, &cancel);
+        let took = started.elapsed();
+        assert!(
+            matches!(&result, Err(HttpError::Transport { message, .. }) if message == "Cancelled"),
+            "{result:?}"
+        );
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert!(sent.load(Ordering::Relaxed) < 100_000);
+    }
 
     #[test]
     fn quote_matches_httpx() {

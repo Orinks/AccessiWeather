@@ -159,13 +159,18 @@ fn list(ctx: &ScanContext<'_>, url: &str) -> Result<Vec<String>, Failure> {
     }
     let xml = ctx
         .http
-        .get_binary(url, LIST_LIMIT)
-        .map_err(download_failed)?;
+        .get_binary_until(url, LIST_LIMIT, ctx.cancel)
+        .map_err(|e| download_failed(ctx, e))?;
     Ok(keys(&String::from_utf8_lossy(&xml)))
 }
 
-/// URLs go to the log, not to the words a user hears.
-fn download_failed(e: crate::http::HttpError) -> Failure {
+/// URLs go to the log, not to the words a user hears. A transfer stopped
+/// because the view closed is a cancellation, not a failure.
+fn download_failed(ctx: &ScanContext<'_>, e: crate::http::HttpError) -> Failure {
+    if ctx.cancelled() {
+        tracing::info!("NEXRAD Level II download stopped: {e}");
+        return Failure::Cancelled;
+    }
     tracing::warn!("NEXRAD Level II download failed: {e}");
     Failure::Unavailable("Radar data could not be downloaded.".into())
 }
@@ -260,8 +265,8 @@ impl Level2 {
                     }
                     let chunk = ctx
                         .http
-                        .get_binary(&format!("{CHUNKS}/{name}"), CHUNK_LIMIT)
-                        .map_err(download_failed)?;
+                        .get_binary_until(&format!("{CHUNKS}/{name}"), CHUNK_LIMIT, ctx.cancel)
+                        .map_err(|e| download_failed(ctx, e))?;
                     if all.len() + chunk.len() > MAX_LIVE_BYTES {
                         break;
                     }
@@ -358,8 +363,8 @@ fn prefix(ctx: &ScanContext<'_>, url: &str) -> Result<Arc<Vec<u8>>, Failure> {
             .cache
             .get_or_fetch(&format!("{url}#bytes=0-{len}"), true, || {
                 ctx.http
-                    .get_binary_prefix(url, len)
-                    .map_err(download_failed)
+                    .get_binary_prefix(url, len, ctx.cancel)
+                    .map_err(|e| download_failed(ctx, e))
             })?;
         let done = decode(&bytes, &limits()).is_ok_and(|v| v.has_complete_velocity_sweep());
         if done || bytes.len() < len {
@@ -651,7 +656,12 @@ mod tests {
             assert!(body.len() <= limit);
             Ok(body)
         }
-        fn get_binary_prefix(&self, url: &str, len: usize) -> Result<Vec<u8>, HttpError> {
+        fn get_binary_prefix(
+            &self,
+            url: &str,
+            len: usize,
+            _cancel: &AtomicBool,
+        ) -> Result<Vec<u8>, HttpError> {
             self.log.lock().unwrap().push(format!("{url} prefix {len}"));
             let b = &self
                 .prefixes
