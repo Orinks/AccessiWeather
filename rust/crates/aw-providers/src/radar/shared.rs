@@ -741,7 +741,13 @@ pub fn freshness(
 ) -> Result<Freshness, Failure> {
     let now = clock.now();
     let age = (now - scanned).num_minutes();
-    if scanned > now + Duration::minutes(5) || age > i64::from(caps.max_age_minutes) {
+    // A live clock may be a few minutes slow. An archived clock is exact:
+    // a replay never uses a scan from after its own time.
+    let ahead = match clock {
+        Clock::Live => Duration::minutes(5),
+        Clock::Archived(_) => Duration::zero(),
+    };
+    if scanned > now + ahead || age > i64::from(caps.max_age_minutes) {
         return Err(Failure::Stale { scanned });
     }
     Ok(match clock {
@@ -932,7 +938,7 @@ mod tests {
             Err(Failure::Stale { scanned: at })
         );
         assert!(freshness(at, Clock::Live, &caps()).is_err());
-        assert!(freshness(at + Duration::minutes(6), Clock::Archived(at), &caps()).is_err());
+        assert!(freshness(at + Duration::seconds(5), Clock::Archived(at), &caps()).is_err());
         assert_eq!(
             freshness(Utc::now() - Duration::minutes(9), Clock::Live, &caps()),
             Ok(Freshness::Delayed { age_minutes: 9 })
