@@ -168,6 +168,8 @@ pub enum RateMeasure {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rate {
     pub peak: f64,
+    /// Rate at the location itself, when the location is inside the echo.
+    pub here: Option<f64>,
     pub measure: RateMeasure,
     /// False when part of the echo had no rate value.
     pub complete: bool,
@@ -254,6 +256,9 @@ pub struct Echo {
     pub footprint: Vec<u32>,
     pub landmark: Option<String>,
     pub rate: Option<Rate>,
+    /// Share of the echo's points that the source rates as good radar
+    /// quality, 0 to 1. `None` when the source gives no quality.
+    pub quality: Option<f64>,
     /// Source-assigned class, for example ECCC light, moderate or heavy.
     pub intensity: Option<Intensity>,
     pub max_dbz: Option<f64>,
@@ -515,7 +520,25 @@ impl Echo {
             label += &format!(", {near}");
         }
         if let Some(rate) = &self.rate {
-            label += &format!(", heaviest estimated rate in this area {}", rate.phrase());
+            match rate.here {
+                Some(here) => {
+                    let here = Rate {
+                        peak: here,
+                        ..*rate
+                    };
+                    label += &format!(
+                        ", estimated rate here {}, heaviest in this area {}",
+                        here.phrase(),
+                        rate.phrase()
+                    );
+                }
+                None => {
+                    label += &format!(", heaviest estimated rate in this area {}", rate.phrase())
+                }
+            }
+        }
+        if self.quality.is_some_and(|q| q < 0.5) {
+            label += ". Radar quality is low here, so this may not be a radar detection. Treat it as uncertain";
         }
         if let Some(m) = self.motion.as_ref().filter(|m| m.scans >= 2) {
             label += &format!(
@@ -741,6 +764,7 @@ mod tests {
             footprint: vec![],
             landmark: None,
             rate: None,
+            quality: None,
             intensity: None,
             max_dbz: None,
             motion: None,
@@ -819,6 +843,7 @@ mod tests {
         e.intensity = Some(Intensity::Moderate);
         e.rate = Some(Rate {
             peak: 1.5,
+            here: None,
             measure: RateMeasure::SnowDepth,
             complete: true,
         });

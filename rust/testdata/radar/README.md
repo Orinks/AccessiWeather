@@ -18,3 +18,5 @@ The second NOAA US government fixture is a separate MRMS radar precipitation rat
 Download and extract the [national place file](https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/2024_Gaz_place_national.zip) or use the [archived Census text file](https://github.com/mrinaalr/CaseLinker/blob/710c9bcebf16661fab26a1e952fcc6fe49351894/data/gazetteer/2024_Gaz_place_national.txt). The generator checks the uncompressed SHA-256, `ba197a3c0cef828d47981ed7435d820d040d3199bf39a719cd9b11412c59afa6`.
 
 From `rust/`, run `cargo xtask radar-places /path/to/2024_Gaz_place_national.txt` and then `cargo test --workspace radar`. The generator removes at most one exact suffix from `NAME` when the Census legal/statistical area description (`LSAD`) calls for it. For example, `Kansas City city` (25) becomes `Kansas City`. `Carson City` (00) stays unchanged.
+
+At the Michigan point the 18:44 rate is 1.9 millimeters per hour and the radar quality index is 1.0. At the Wyoming point the quality index is 0.0, so the snow classification there is reported with a low-quality caveat. An independent eccodes 2.34.1 decode of the same objects gave the same values.

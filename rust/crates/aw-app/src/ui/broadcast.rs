@@ -1730,9 +1730,13 @@ mod tests {
             );
             assert!(radar.contains("not live") && radar.contains("archived replay"));
             assert!(!radar.contains(&format!("{other} at or near")));
+            // MRMS RadarQualityIndex is 1.0 at the Michigan point and 0.0 at
+            // the Wyoming point, so only Wyoming carries the caveat.
+            let caveat = "Snow at or near the location. Radar quality is low here";
+            assert_eq!(radar.contains(caveat), want == "Snow", "{radar}");
             if want == "Rain" {
                 // Timestamp-matched 18:44 rate grid from the same archive.
-                assert!(radar.contains("Rain at or near the location, heaviest estimated rate in this area 9.8 millimeters per hour"), "{radar}");
+                assert!(radar.contains("Rain at or near the location, estimated rate here 1.9 millimeters per hour, heaviest in this area 9.8 millimeters per hour"), "{radar}");
             }
             // AW_TRANSCRIPT_DIR=dir saves both transcripts for review.
             if let Some(dir) = std::env::var_os("AW_TRANSCRIPT_DIR") {
