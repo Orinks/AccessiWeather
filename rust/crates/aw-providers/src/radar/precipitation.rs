@@ -134,10 +134,23 @@ impl History {
                 for area in &nearest {
                     if let Some(old) = prior.iter().find(|old| old.kind == area.kind) {
                         let kind = area.kind.to_lowercase();
-                        text += &format!(
-                            " {minutes} minutes earlier, the closest {kind} indication was {} {}. Now it is {} {}.",
-                            miles(old.distance), compass(old.bearing), miles(area.distance), compass(area.bearing)
-                        );
+                        let (before, now) = (miles(old.distance), miles(area.distance));
+                        if old.distance < 0.6 && area.distance < 0.6 {
+                            text += &format!(
+                                " {} was also at or near the location {minutes} minutes earlier.",
+                                area.kind
+                            );
+                        } else if before == now && compass(old.bearing) == compass(area.bearing) {
+                            text += &format!(
+                                " The closest {kind} indication was in about the same place {minutes} minutes earlier, {now} {}.",
+                                compass(area.bearing)
+                            );
+                        } else {
+                            text += &format!(
+                                " {minutes} minutes earlier, the closest {kind} indication was {before} {}. Now it is {now} {}.",
+                                compass(old.bearing), compass(area.bearing)
+                            );
+                        }
                     }
                 }
                 if !text.is_empty() {

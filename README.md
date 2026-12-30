@@ -123,3 +123,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Archived scans for the November 28 replay
+
+`archive-20261128/` holds the NOAA MRMS scans that go with the 18:44 UTC flag grid above, downloaded unchanged from the [NOAA Open Data Dissemination bucket](https://registry.opendata.aws/noaa-mrms-pds/) (`https://noaa-mrms-pds.s3.amazonaws.com/CONUS/<product>_00.00/20261128/<file>`). The 18:44 flag grid in this folder's parent is byte-identical to the bucket's copy.
+
+| File | SHA-256 |
+|------|---------|
+| MRMS_PrecipFlag_00.00_20261128-181400.grib2.gz | 1ba8ef3dd4f861b297cb1d01a1112687d0c5692f75ea224ac989970983dc1133 |
+| MRMS_PrecipFlag_00.00_20261128-183600.grib2.gz | b7db5df919898be6b66fbc2bd8ca1876848e08bb73b9ba333c1d8157e1286554 |
+| MRMS_PrecipFlag_00.00_20261128-184000.grib2.gz | 96f2b989c042d0e4c514563a5635b0c3ebb21a8c82cce7818c3a3f228e5f68c4 |
+| MRMS_PrecipRate_00.00_20261128-184400.grib2.gz | 34836137ba76146fd32a220929cc4696ce7f2dc0be0ac45dde3917dc9feee91a |
+
+The rate grid has the same timestamp as the flag grid, so the replay's rates are real, not paired across dates. The earlier flag grids are the exact 30, 8 and 4 minute priors the app requests for comparison and motion.

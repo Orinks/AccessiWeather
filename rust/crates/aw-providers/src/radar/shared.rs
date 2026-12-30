@@ -175,18 +175,20 @@ pub struct Rate {
 
 impl Rate {
     pub fn phrase(&self) -> String {
+        if self.peak < 0.05 {
+            return match self.measure {
+                RateMeasure::SnowDepth => "under 0.1 centimeters of snow per hour".into(),
+                _ => "under 0.1 millimeters per hour".into(),
+            };
+        }
         match self.measure {
             RateMeasure::Rainfall => {
-                format!("estimated peak rate {:.1} millimeters per hour", self.peak)
+                format!("{:.1} millimeters per hour", self.peak)
             }
-            RateMeasure::LiquidEquivalent => format!(
-                "estimated peak rate {:.1} millimeters per hour liquid equivalent",
-                self.peak
-            ),
-            RateMeasure::SnowDepth => format!(
-                "estimated peak rate {:.1} centimeters of snow per hour",
-                self.peak
-            ),
+            RateMeasure::LiquidEquivalent => {
+                format!("{:.1} millimeters per hour liquid equivalent", self.peak)
+            }
+            RateMeasure::SnowDepth => format!("{:.1} centimeters of snow per hour", self.peak),
         }
     }
 }
@@ -496,10 +498,7 @@ impl Echo {
             Some(i) => format!("{} {}", i.word(), self.kind.name().to_lowercase()),
             None => self.kind.name().into(),
         };
-        let kind = match &self.rate {
-            Some(rate) => format!("{name}, {}", rate.phrase()),
-            None => name,
-        };
+        let kind = name;
         let mut label = if self.nearest_km < 1. {
             format!("{kind} at or near the location")
         } else {
@@ -514,6 +513,9 @@ impl Echo {
         }
         if let Some(near) = &self.landmark {
             label += &format!(", {near}");
+        }
+        if let Some(rate) = &self.rate {
+            label += &format!(", heaviest estimated rate in this area {}", rate.phrase());
         }
         if let Some(m) = self.motion.as_ref().filter(|m| m.scans >= 2) {
             label += &format!(
@@ -823,7 +825,7 @@ mod tests {
         let label = e.label(Units::Metric);
         assert!(
             label
-                .starts_with("Moderate snow, estimated peak rate 1.5 centimeters of snow per hour"),
+                .starts_with("Moderate snow, nearest edge about 10 kilometers east, heaviest estimated rate in this area 1.5 centimeters of snow per hour"),
             "{label}"
         );
         e.kind = PrecipKind::FreezingRain;

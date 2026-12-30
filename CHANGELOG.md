@@ -6,7 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Choose View > Local Broadcast on desktop to read a local forecast or play it with optional offline English voices. Play a selected passage or repeat the forecast continuously with updated weather and radar. Choose among four instrumental tracks with Alt+B, enable or mute music with Alt+E, and adjust voice and music separately. New urgent warnings interrupt playback.
-- Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, explore rain and snow near named communities, check estimated rainfall rates and compare NOAA scans for possible movement and timing. Radar descriptions keep full community names such as Traverse City.
+- Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, explore rain and snow near named communities, check estimated rainfall rates and possible movement and timing. Radar descriptions keep full community names such as Traverse City.
+- Local Radar and Local Broadcast now describe radar in the same words, compare each NOAA scan with earlier ones automatically, and use NOAA's open data mirror when the main server is down.
 - Local Radar and Local Broadcast now cover most of Europe with EUMETNET OPERA radar, including distance, direction, estimated rate and movement when scans agree.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.

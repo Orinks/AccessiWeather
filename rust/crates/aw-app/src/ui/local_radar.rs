@@ -229,7 +229,7 @@ fn precipitation_rows(report: &Report, units: Units) -> Vec<PrecipRow> {
                 {
                     label += &format!(
                         ". Highest available estimate in this group is {}",
-                        rate.phrase().trim_start_matches("estimated peak rate ")
+                        rate.phrase()
                     );
                 }
                 let mut details = format!(
@@ -676,7 +676,7 @@ mod tests {
         let place = Location::new("Home", 40., -90.).with_country("US");
         let (_, text, _) = snapshot.broadcast(&place, true, Clock::Live);
         assert!(text.contains("No recent storm cells reported"));
-        assert!(text.contains("3.2 millimeters per hour, nearest edge about 7 miles northwest"));
+        assert!(text.contains("Rain, nearest edge about 7 miles northwest, heaviest estimated rate in this area 3.2 millimeters per hour"));
         assert!(text.contains("Snow, nearest edge about 33 miles north"));
         assert!(!text.contains("No precipitation"));
     }
