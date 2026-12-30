@@ -82,7 +82,7 @@ fn doppler(
     let provider = aw_providers::nexrad_level2::shared_provider();
     if provider.reach(place) == shared::Reach::Outside {
         // Outside the US the line would be noise; say nothing.
-        return Err(if aw_core::is_us_location(place) {
+        return Err(if shared::is_us(place) {
             "Doppler velocity comes from US NEXRAD radars, and none is in range here.".into()
         } else {
             String::new()
