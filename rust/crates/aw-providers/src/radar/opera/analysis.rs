@@ -142,6 +142,11 @@ pub fn analyse(scans: &[Composite], radius_km: f64) -> Analysis {
             Quantity::Rate => (
                 Some(Rate {
                     peak,
+                    here: cells
+                        .contains(&(scan.at.0 * scan.cols + scan.at.1))
+                        .then(|| wet(scan, scan.get(scan.at.0, scan.at.1)))
+                        .flatten()
+                        .map(f64::from),
                     measure: RateMeasure::Rainfall,
                     complete: true,
                 }),
@@ -175,6 +180,9 @@ pub fn analyse(scans: &[Composite], radius_km: f64) -> Analysis {
                     .collect(),
                 rate,
                 intensity: None,
+                // OPERA's per-cell quality fields are not read yet; check a
+                // real CIRRUS file for a usable quality group first.
+                quality: None,
                 max_dbz,
                 motion: None,
                 radial: None,

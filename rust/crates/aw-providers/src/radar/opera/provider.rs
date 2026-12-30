@@ -24,10 +24,20 @@ pub struct Opera {
     bases: Vec<String>,
 }
 
+/// Point the app at a copy of the 24-hour cache laid out the same way, for
+/// reproducible tests or a local mirror. Data read this way is still labelled
+/// only by its own timestamps, never as live from OPERA's servers.
+pub const MIRROR_ENV: &str = "AW_OPERA_MIRROR";
+
 impl Default for Opera {
     fn default() -> Self {
-        Self {
-            bases: vec![S3_PRIMARY.into(), S3_BACKUP.into()],
+        match std::env::var(MIRROR_ENV) {
+            Ok(base) if base.starts_with("http://") || base.starts_with("https://") => {
+                Self { bases: vec![base] }
+            }
+            _ => Self {
+                bases: vec![S3_PRIMARY.into(), S3_BACKUP.into()],
+            },
         }
     }
 }
