@@ -636,8 +636,9 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
     let when = super::local_time(report.scanned, place, twelve);
     let mut s = match report.freshness {
         Freshness::Archived => format!(
-            "Archived {} scan from {when}, not live. ",
-            report.source.name
+            "Archived {} scan from {when}, {} UTC, not live. ",
+            report.source.name,
+            report.scanned.format("%H:%M")
         ),
         Freshness::Live { .. } => format!("{}, {when}. ", report.source.name),
         Freshness::Delayed { age_minutes } => format!(

@@ -1725,7 +1725,8 @@ mod tests {
                 "{radar}"
             );
             assert!(
-                radar.contains("Archived NOAA MRMS scan from November 28"),
+                radar.contains("Archived NOAA MRMS scan from November 28")
+                    && radar.contains("18:44 UTC, not live"),
                 "{radar}"
             );
             assert!(radar.contains("not live") && radar.contains("archived replay"));
