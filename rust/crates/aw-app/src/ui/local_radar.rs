@@ -81,9 +81,12 @@ fn doppler(
     use shared::RadarProvider;
     let provider = aw_providers::nexrad_level2::shared_provider();
     if provider.reach(place) == shared::Reach::Outside {
-        return Err(
-            "Doppler velocity comes from US NEXRAD radars, and none is in range here.".into(),
-        );
+        // Outside the US the line would be noise; say nothing.
+        return Err(if aw_core::is_us_location(place) {
+            "Doppler velocity comes from US NEXRAD radars, and none is in range here.".into()
+        } else {
+            String::new()
+        });
     }
     let ctx = ScanContext {
         http,
@@ -422,7 +425,9 @@ impl Radar {
             Ok(_) => overview += "Precipitation scan expired. Refresh radar.",
             Err(msg) => overview += msg,
         }
-        overview += "\n\n";
+        if !matches!(&snapshot.doppler, Err(msg) if msg.is_empty()) {
+            overview += "\n\n";
+        }
         match &snapshot.doppler {
             Ok(report) if !expired(report, now) => {
                 overview += &shared::describe(report, &self.place, self.units, self.twelve);
@@ -824,6 +829,23 @@ mod tests {
         snapshot.doppler = Err("Doppler velocity: Radar check stopped.".into());
         let (_, text, _) = snapshot.broadcast(&place, true, Clock::Live);
         assert!(!text.contains("Doppler"), "{text}");
+    }
+
+    #[test]
+    fn doppler_is_silent_outside_the_us_and_says_why_inside() {
+        let http = aw_providers::http::FixtureClient::new();
+        let cache = ScanCache::default();
+        let cancel = AtomicBool::new(false);
+        let london = Location::new("London", 51.5, -0.12).with_country("GB");
+        assert_eq!(
+            doppler(&http, &london, Clock::Live, &cache, &cancel),
+            Err(String::new())
+        );
+        // Far from every NEXRAD but in the US: say so.
+        let pacific = Location::new("Wake Island", 19.28, 166.65).with_country("US");
+        let msg = doppler(&http, &pacific, Clock::Live, &cache, &cancel).unwrap_err();
+        assert!(msg.contains("none is in range"), "{msg}");
+        assert!(http.request_log().is_empty());
     }
 
     #[test]
