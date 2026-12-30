@@ -319,3 +319,35 @@ fn reach_without_network() {
     assert_eq!(provider::reach(64.15, -21.94), Reach::Covered);
     assert_eq!(provider::reach(78.22, 15.65), Reach::Outside);
 }
+
+#[test]
+fn files_from_a_mirror_never_pass_as_official_opera() {
+    let mut http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
+    let mirror = "http://127.0.0.1:8765";
+    http.files = vec![(
+        object_url(mirror, Quantity::Rate, t("2026-12-29T18:20:00Z")),
+        T1820,
+    )];
+    let home = place("Amsterdam", AMSTERDAM);
+    let cancel = AtomicBool::new(false);
+    let cache = ScanCache::default();
+    // A live clock just after the file time, as a live mirror would look.
+    let ctx = ScanContext {
+        http: &http,
+        clock: Clock::Archived(t("2026-12-29T18:26:00Z")),
+        cancel: &cancel,
+        cache: &cache,
+    };
+    let opera = Opera::with_bases(vec![mirror.into()]);
+    let report = opera.scan(&ctx, &home).unwrap();
+    let text = describe(&report, &home, Units::Metric, true);
+    assert!(
+        text.contains("unofficial copy at 127.0.0.1, not EUMETNET's servers"),
+        "{text}"
+    );
+    assert!(opera
+        .source()
+        .attribution
+        .contains("unofficial copy at 127.0.0.1"));
+    assert!(!Opera::default().source().name.contains("unofficial"));
+}

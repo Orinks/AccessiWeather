@@ -22,21 +22,24 @@ const PRIORS: [i64; 2] = [10, 20];
 /// OPERA composite, surface rate first and reflectivity if no rate is found.
 pub struct Opera {
     bases: Vec<String>,
+    /// Host of a non-official copy, named in every report that uses it.
+    mirror: Option<String>,
 }
 
 /// Point the app at a copy of the 24-hour cache laid out the same way, for
-/// reproducible tests or a local mirror. Data read this way is still labelled
-/// only by its own timestamps, never as live from OPERA's servers.
+/// reproducible tests or a local mirror. Every report read this way names the
+/// copy's host, so its files never pass as data from EUMETNET's servers.
 pub const MIRROR_ENV: &str = "AW_OPERA_MIRROR";
 
 impl Default for Opera {
     fn default() -> Self {
         match std::env::var(MIRROR_ENV) {
             Ok(base) if base.starts_with("http://") || base.starts_with("https://") => {
-                Self { bases: vec![base] }
+                Self::with_bases(vec![base])
             }
             _ => Self {
                 bases: vec![S3_PRIMARY.into(), S3_BACKUP.into()],
+                mirror: None,
             },
         }
     }
@@ -44,8 +47,26 @@ impl Default for Opera {
 
 impl Opera {
     /// Read from other copies of the 24-hour cache, for tests and mirrors.
+    /// Reports then name the copy's host, so its files never pass as data
+    /// from EUMETNET's own servers.
     pub fn with_bases(bases: Vec<String>) -> Self {
-        Self { bases }
+        let official = |b: &String| b == S3_PRIMARY || b == S3_BACKUP;
+        let mirror = bases.iter().find(|b| !official(b)).map(|b| {
+            url::Url::parse(b)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_else(|| b.clone())
+        });
+        Self { bases, mirror }
+    }
+
+    fn info(&self) -> SourceInfo {
+        let mut info = source();
+        if let Some(host) = &self.mirror {
+            info.name = format!("EUMETNET OPERA (unofficial copy at {host})");
+            info.attribution += &format!(" Read from an unofficial copy at {host}.");
+        }
+        info
     }
 }
 
@@ -80,7 +101,7 @@ pub fn capabilities(quantity: Quantity) -> Capabilities {
 
 impl RadarProvider for Opera {
     fn source(&self) -> SourceInfo {
-        source()
+        self.info()
     }
     fn capabilities(&self) -> Capabilities {
         capabilities(Quantity::Rate)
@@ -120,11 +141,17 @@ impl RadarProvider for Opera {
         }
         let found = analyse(&scans, RADIUS_KM);
         let mut notes = found.notes;
+        if let Some(host) = &self.mirror {
+            notes.insert(
+                0,
+                format!("These files were read from an unofficial copy at {host}, not EUMETNET's servers."),
+            );
+        }
         if scans.len() < 3 && !found.echoes.is_empty() {
             notes.push("Earlier scans were not available, so no motion estimate.".into());
         }
         Ok(Report {
-            source: source(),
+            source: self.info(),
             capabilities: caps,
             scanned: scans[0].nominal,
             freshness: fresh,
