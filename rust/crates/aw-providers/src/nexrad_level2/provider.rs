@@ -38,7 +38,10 @@ const COVERED_KM: f64 = 150.0;
 /// Echoes are listed out to this distance from the place.
 pub const ECHO_RADIUS_KM: f64 = 25.0;
 pub const ECHO_DBZ: f32 = 15.0;
-/// At least this share of the strong gates must look like weather.
+/// Echoes this strong count as weather down to [`HEAVY_CC`].
+const HEAVY_DBZ: f32 = 45.0;
+const HEAVY_CC: f32 = 0.8;
+/// At least this share of the gates in the radius must look like weather.
 const MIN_QUALITY: f64 = 0.5;
 /// Above this the lowest beam overshoots shallow precipitation.
 const OVERSHOOT_M: f64 = 3000.0;
@@ -419,8 +422,11 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
                 .trim_start_matches("about ")
         ));
     } else if !matches!(here.reading, Reading::NoEchoes) {
-        // Weak or non-precipitation echoes still carry velocity.
-        notes.push(here.summary(&crate::radar::local_time(scanned, place, true), clock.now()));
+        // Weak or non-precipitation echoes still carry velocity. The echo
+        // layer found no precipitation, so the words must not claim any.
+        let mut quiet = here.clone();
+        quiet.gates.precipitation = 0;
+        notes.push(quiet.summary(&crate::radar::local_time(scanned, place, true), clock.now()));
     }
     // A ranged download ends inside a later sweep; only this sweep counts.
     let coverage = if !here.sweep_complete {
@@ -533,14 +539,6 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
             if dbz < ECHO_DBZ {
                 continue;
             }
-            // Clutter, birds and insects: not precipitation.
-            if dual.as_ref().is_some_and(|d| {
-                d.cc(radial.azimuth_deg, refl.range_m(i))
-                    .is_none_or(|cc| cc < WEATHER_CC)
-            }) {
-                rejected += 1;
-                continue;
-            }
             let rg = f64::from(refl.range_m(i)) / 1000.0;
             if (rg - rp).abs() > ECHO_RADIUS_KM {
                 continue;
@@ -551,6 +549,20 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
             if d > ECHO_RADIUS_KM {
                 continue;
             }
+            // Clutter, birds and insects: not precipitation. Hail and heavy
+            // rain cores can sit a little below the usual 0.85.
+            let floor = if dbz >= HEAVY_DBZ {
+                HEAVY_CC
+            } else {
+                WEATHER_CC
+            };
+            if dual.as_ref().is_some_and(|dp| {
+                dp.cc(radial.azimuth_deg, refl.range_m(i))
+                    .is_none_or(|cc| cc < floor)
+            }) {
+                rejected += 1;
+                continue;
+            }
             points += 1;
             max_dbz = max_dbz.max(dbz);
             farthest = farthest.max(d);
@@ -559,8 +571,8 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
             }
         }
     }
-    // A handful of gates is clutter or a speck, not an area.
-    // Share of strong-enough gates that passed the dual-pol weather check.
+    // Share of gates of at least ECHO_DBZ within the radius that passed the
+    // dual-pol weather check. A handful of gates is a speck, not an area.
     let quality = points as f64 / (points + rejected).max(1) as f64;
     // A few scattered passes among mostly clutter or birds are not rain.
     let (nearest_km, bearing_deg) = nearest.filter(|_| points >= 8 && quality >= MIN_QUALITY)?;
