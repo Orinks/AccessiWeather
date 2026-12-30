@@ -7,7 +7,7 @@
 //! OPERA reports reflectivity (DBZH), a radar-derived surface rate (RATE) and
 //! one-hour accumulation (ACRR). It carries no precipitation type, so nothing
 //! here ever says rain, snow or hail.
-mod analysis;
+pub mod analysis;
 mod laea;
 pub mod provider;
 

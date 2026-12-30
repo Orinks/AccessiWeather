@@ -199,7 +199,6 @@ fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
     assert!(http.asked.lock().unwrap().len() <= 6 * 2 + 4);
 
     let text = describe(&report, &home, Units::for_place(&home), false);
-    println!("TRANSCRIPT: {text}");
     assert!(
         text.starts_with("Archived EUMETNET OPERA scan from December 29 at 19:20"),
         "{text}"
@@ -350,4 +349,11 @@ fn files_from_a_mirror_never_pass_as_official_opera() {
         .attribution
         .contains("unofficial copy at 127.0.0.1"));
     assert!(!Opera::default().source().name.contains("unofficial"));
+}
+
+#[test]
+fn landmarks_come_from_bundled_european_places() {
+    let near = analysis::landmark(52.09, 5.10).unwrap();
+    assert!(near.contains("from Utrecht, Netherlands"), "{near}");
+    assert_eq!(analysis::landmark(56.0, -20.0), None); // open Atlantic
 }

@@ -3,6 +3,8 @@
 use super::super::shared::{Coverage, Echo, Motion, PrecipKind, Rate, RateMeasure, Units};
 use super::{Composite, Quantity, Sample};
 use chrono::Duration;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 /// Areas smaller than this are left out unless they touch the place.
 const MIN_AREA_KM2: f64 = 16.0;
@@ -18,6 +20,39 @@ const STATIONARY_KMH: f64 = 5.0;
 const ARRIVAL_HORIZON_MIN: f64 = 90.0;
 /// Cells needed in an echo before its motion is estimated.
 const MOTION_MIN_CELLS: usize = 12;
+
+/// European reference places from Natural Earth 10m populated places
+/// (public domain), the 967 inside the OPERA grid, grouped by country. Sparse,
+/// so many echoes get no landmark. Provenance: rust/testdata/radar/opera/README.md.
+#[derive(Default, serde::Deserialize)]
+struct Gazetteer {
+    places: BTreeMap<String, Vec<(String, f64, f64)>>,
+}
+static PLACES: LazyLock<Gazetteer> = LazyLock::new(|| {
+    let bytes = include_bytes!("eu-places-naturalearth.json.gz");
+    serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).unwrap_or_default()
+});
+/// A town is named only when it is this close to the echo's nearest edge.
+const LANDMARK_KM: f64 = 25.0;
+
+/// "about 8 kilometers from Utrecht, Netherlands" for a point. Offline.
+pub fn landmark(lat: f64, lon: f64) -> Option<String> {
+    PLACES
+        .places
+        .iter()
+        .flat_map(|(country, towns)| towns.iter().map(move |t| (country, t)))
+        .filter(|(_, (_, tlat, _))| (tlat - lat).abs() < 0.3)
+        .map(|(country, (name, tlat, tlon))| {
+            (
+                super::super::distance(lat, lon, *tlat, *tlon) * super::super::shared::KM_PER_MILE,
+                name,
+                country,
+            )
+        })
+        .filter(|(d, _, _)| *d <= LANDMARK_KM)
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(d, name, country)| format!("{} from {name}, {country}", Units::Metric.distance(d)))
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Analysis {
@@ -168,7 +203,14 @@ pub fn analyse(scans: &[Composite], radius_km: f64) -> Analysis {
                 bearing_deg: bearing_of(geo.east[nearest_i], geo.north[nearest_i]),
                 farthest_km: farthest,
                 points: cells.len(),
-                landmark: None,
+                landmark: (nearest > 1.0)
+                    .then(|| {
+                        let (r, c) = (nearest_i / scan.cols, nearest_i % scan.cols);
+                        scan.grid
+                            .centre((scan.row0 + r as i64) as f64, (scan.col0 + c as i64) as f64)
+                    })
+                    .flatten()
+                    .and_then(|(lat, lon)| landmark(lat, lon)),
                 // Absolute grid cells, stable between refreshes of the same grid.
                 footprint: cells
                     .iter()

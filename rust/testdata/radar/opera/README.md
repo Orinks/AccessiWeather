@@ -23,3 +23,17 @@ The LAEA test points in `laea.rs` come from pyproj 3.6.1 / PROJ 9.4.0.
 To check the real format once the hosts are reachable, fetch for example
 `https://s3.r1.cloud.eumetsat.int/openradar-24h/YYYY/MM/DD/OPERA/COMP/OPERA@YYYYMMDDTHHMM@0@RATE.h5`
 and compare its `/where` and `/dataset1/data1/what` with these files.
+
+## European landmarks (real, public domain)
+
+`crates/aw-providers/src/radar/opera/eu-places-naturalearth.json.gz` holds
+the 967 records of Natural Earth 10m populated places (public domain) that
+fall inside the OPERA CIRRUS grid, from
+`geojson/ne_10m_populated_places_simple.geojson` in nvkelso/natural-earth-vector
+at commit ca96624a56bd078437bca8184e78163e5039ad19 (SHA-256
+`fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f`, the same
+file the Canadian list uses). Each record keeps `name`, `latitude` and
+`longitude` rounded to four decimals, grouped by `adm0name`. Selection: the
+point projects into x 0..3,800 km, y -4,400..0 km of the LAEA grid. Same
+script as the Canadian one, with that test in place of `adm0_a3 == "CAN"`
+and `adm0name` as the group.
