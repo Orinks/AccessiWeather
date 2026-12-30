@@ -342,12 +342,18 @@ impl ScanContext<'_> {
             return Err(Failure::Cancelled);
         }
         let bytes = self.cache.get_or_fetch(url, immutable, || {
-            self.http.get_binary(url, limit).map_err(|e| {
-                // The URL and transport detail go to the log, not to
-                // text a screen reader reads character by character.
-                tracing::warn!("radar download failed: {e}");
-                Failure::Unavailable("Radar data could not be downloaded.".into())
-            })
+            self.http
+                .get_binary_until(url, limit, self.cancel)
+                .map_err(|e| {
+                    if self.cancelled() {
+                        tracing::info!("radar download stopped: {e}");
+                        return Failure::Cancelled;
+                    }
+                    // The URL and transport detail go to the log, not to
+                    // text a screen reader reads character by character.
+                    tracing::warn!("radar download failed: {e}");
+                    Failure::Unavailable("Radar data could not be downloaded.".into())
+                })
         })?;
         if self.cancelled() {
             return Err(Failure::Cancelled);
@@ -457,7 +463,7 @@ impl ScanCache {
 /// Canada's side of the border from Lake of the Woods to New Brunswick,
 /// closed along 49.5 N. Rough (a few kilometers), for places without a
 /// country code only.
-const CANADA_EAST: [(f64, f64); 52] = [
+const CANADA_EAST: [(f64, f64); 55] = [
     (-95.15, 49.0),
     (-94.6, 48.72),
     (-93.8, 48.52),
@@ -470,7 +476,10 @@ const CANADA_EAST: [(f64, f64); 52] = [
     (-88.4, 48.3),
     (-86.5, 47.6),
     (-84.85, 46.9),
-    (-84.5, 46.5),
+    (-84.58, 46.49),
+    (-84.36, 46.505),
+    (-84.12, 46.52),
+    (-84.05, 46.38),
     (-84.1, 46.25),
     (-83.6, 46.1),
     (-83.5, 45.95),
@@ -588,6 +597,24 @@ pub fn compass(deg: f64) -> &'static str {
     super::compass(deg)
 }
 
+/// Eight-point compass, for headings measured too coarsely for sixteen.
+pub fn compass8(deg: f64) -> &'static str {
+    const POINTS: [&str; 8] = [
+        "north",
+        "northeast",
+        "east",
+        "southeast",
+        "south",
+        "southwest",
+        "west",
+        "northwest",
+    ];
+    POINTS[((deg.rem_euclid(360.0) / 45.).round() as usize) % 8]
+}
+
+/// Tracks that moved less than this over their span get a coarse heading.
+pub const COARSE_TRACK_KM: f64 = 5.;
+
 /// Echoes smaller than this are summarized as small patches.
 pub const SMALL_KM2: f64 = 10.;
 
@@ -641,11 +668,18 @@ impl Echo {
             label += ". Radar quality is low here, so this may not be a radar detection. Treat it as uncertain";
         }
         if let Some(m) = self.motion.as_ref().filter(|m| m.scans >= 2) {
+            // A shift of only a few grid cells can't tell east from
+            // east-southeast, so short tracks get eight points and "roughly".
+            let moved_km = m.speed_kmh * m.span_minutes as f64 / 60.;
+            let (rough, heading) = if moved_km < COARSE_TRACK_KM {
+                ("roughly ", compass8(m.toward_deg))
+            } else {
+                ("", compass(m.toward_deg))
+            };
             label += &format!(
-                ". {} scans over {} minutes suggest movement toward the {} at {}",
+                ". {} scans over {} minutes suggest movement {rough}toward the {heading} at {}",
                 m.scans,
                 m.span_minutes,
-                compass(m.toward_deg),
                 units.speed(m.speed_kmh)
             );
             if let Some(arrival) = &m.arrival {
@@ -853,6 +887,7 @@ pub fn freshness(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::HttpError;
 
     fn caps() -> Capabilities {
         Capabilities {
@@ -949,6 +984,16 @@ mod tests {
         e.motion.as_mut().unwrap().span_minutes = 8;
         let label = e.label(Units::Imperial);
         assert!(label.contains("3 scans over 8 minutes suggest movement toward the northeast at about 25 miles per hour"));
+        // About 2 km in 8 minutes: a couple of grid cells, so no 16-point heading.
+        let slow = e.motion.as_mut().unwrap();
+        slow.toward_deg = 106.;
+        slow.speed_kmh = 16.;
+        let label = e.label(Units::Imperial);
+        assert!(
+            label.contains("suggest movement roughly toward the east at about 10 miles per hour"),
+            "{label}"
+        );
+        e.motion.as_mut().unwrap().speed_kmh = 40.;
         e.radial = Some(RadialMotion {
             radar: "KOKX".into(),
             toward_radar_ms: Some(18.),
@@ -1070,6 +1115,39 @@ mod tests {
     }
 
     #[test]
+    fn a_download_stopped_by_cancel_is_cancelled_not_unavailable_and_not_cached() {
+        struct ClosesMidway;
+        impl HttpClient for ClosesMidway {
+            fn get_json(&self, url: &str) -> Result<serde_json::Value, HttpError> {
+                Err(HttpError::MissingFixture(url.into()))
+            }
+            fn get_binary_until(
+                &self,
+                url: &str,
+                _: usize,
+                cancel: &AtomicBool,
+            ) -> Result<Vec<u8>, HttpError> {
+                // The person closes the dialog while bytes are arriving.
+                cancel.store(true, Ordering::Release);
+                Err(HttpError::Transport {
+                    url: url.into(),
+                    message: "Cancelled".into(),
+                })
+            }
+        }
+        let cancel = AtomicBool::new(false);
+        let cache = ScanCache::new(4, 1000, Duration::minutes(2));
+        let ctx = ScanContext {
+            http: &ClosesMidway,
+            clock: Clock::Live,
+            cancel: &cancel,
+            cache: &cache,
+        };
+        assert!(matches!(ctx.get("scan", 100), Err(Failure::Cancelled)));
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
     fn border_places_without_a_country_code() {
         let us = [
             ("Traverse City", 44.76, -85.62),
@@ -1085,6 +1163,11 @@ mod tests {
             ("Presque Isle", 46.68, -68.0),
             ("Minneapolis", 44.98, -93.27),
             ("Green Bay", 44.51, -88.01),
+            ("Sault Ste. Marie MI", 46.495, -84.345),
+            ("Brimley", 46.41, -84.57),
+            ("Sugar Island", 46.43, -84.17),
+            ("Caribou", 46.86, -68.01),
+            ("Seattle", 47.61, -122.33),
         ];
         let canada = [
             ("Toronto", 43.65, -79.38),
@@ -1097,6 +1180,11 @@ mod tests {
             ("Fredericton", 45.96, -66.64),
             ("Kingston", 44.23, -76.48),
             ("Kenora", 49.77, -94.49),
+            ("Sault Ste. Marie ON", 46.52, -84.33),
+            ("St. Joseph Island", 46.22, -83.95),
+            ("Windsor", 42.3, -83.03),
+            ("Edmundston", 47.37, -68.33),
+            ("Vancouver", 49.28, -123.12),
         ];
         for (name, lat, lon) in us {
             assert!(is_us(&Location::new(name, lat, lon)), "{name}");

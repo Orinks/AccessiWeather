@@ -21,6 +21,18 @@ From `rust/`, run `cargo xtask radar-places /path/to/2024_Gaz_place_national.txt
 
 At the Michigan point the 18:44 rate is 1.9 millimeters per hour and the radar quality index is 1.0. At the Wyoming point the quality index is 0.0, so the snow classification there is reported with a low-quality caveat. An independent eccodes 2.34.1 decode of the same objects gave the same values.
 
+## Archived scans for the July 15 motion replay
+
+`archive-20260715/` holds three NOAA MRMS PrecipFlag grids 4 minutes apart, downloaded unchanged from the same bucket (`CONUS/PrecipFlag_00.00/20260715/`). They give the tracker real consecutive scans for a compact rain area near 32.0 N, 86.0 W in Alabama.
+
+| File | SHA-256 |
+|------|---------|
+| MRMS_PrecipFlag_00.00_20260715-205200.grib2.gz | 496de4a46700758f151b2b4e212e629f2d56e342ea288a2d2fb8ba12fd29f2c0 |
+| MRMS_PrecipFlag_00.00_20260715-205600.grib2.gz | cafd99a889c84195a39460b871d611c21d8468514a0e4a4116ab460dc03765cf |
+| MRMS_PrecipFlag_00.00_20260715-210000.grib2.gz | dc81ad36a920ee640bc0144927bf2ac857440413fb2d425c56ec7686ee083cd5 |
+
+At 21:00 the app reports rain about 2 miles north-northwest, moving east-southeast at about 10 miles per hour, with the edge possibly passing near the point about 15 minutes after the scan. In the bucket's later scans, which aren't committed here, the nearest rain pixel was 2.9 km away at 21:00 and 1.5 km away from 21:08 to 21:20, just north of the point, and 2.2 km away at 21:24. The point itself stayed dry.
+
 ### Canadian places
 
 `crates/aw-providers/src/radar/ca-places-naturalearth.json.gz` holds the 255 Canadian records (`adm0_a3` CAN) of the public-domain [Natural Earth](https://www.naturalearthdata.com/) 10m populated places, from `geojson/ne_10m_populated_places_simple.geojson` in nvkelso/natural-earth-vector at commit ca96624a56bd078437bca8184e78163e5039ad19 (SHA-256 `fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f`). Each record keeps `name`, `latitude` and `longitude` rounded to four decimals, grouped by `adm1name`. This is far sparser than the US file, so many Canadian echoes have no landmark. A denser source (Statistics Canada population centres or the Canadian Geographical Names Database) needs a host that is blocked from the build container.
