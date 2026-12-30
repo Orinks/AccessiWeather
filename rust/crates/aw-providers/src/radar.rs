@@ -6,6 +6,7 @@
 
 mod places;
 pub use places::add_landmarks;
+pub mod canada;
 pub mod precipitation;
 pub mod shared;
 use aw_core::model::Location;
