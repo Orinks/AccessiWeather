@@ -1,0 +1,6 @@
+[toolchain]
+# Keep CI and local builds on the same compiler. A moving stable channel
+# invalidates Swatinem/rust-cache when GitHub's runner image updates.
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
