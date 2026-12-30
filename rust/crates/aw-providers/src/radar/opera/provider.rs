@@ -178,7 +178,13 @@ impl Opera {
                 Err(e) => last = Some(e),
             }
         }
-        Err(last.unwrap_or_else(|| Failure::Unavailable(OperaError::NotPublished.to_string())))
+        Err(match last {
+            Some(Failure::Unavailable(_)) => {
+                Failure::Unavailable("Could not reach EUMETNET OPERA radar.".into())
+            }
+            Some(other) => other,
+            None => Failure::Unavailable(OperaError::NotPublished.to_string()),
+        })
     }
 
     /// The scan at exactly `at`, or `None` when no copy has it.
