@@ -472,7 +472,7 @@ struct Broadcast {
     settings: AppSettings,
     dir: std::path::PathBuf,
     radar_access: crate::app::RadarAccess,
-    radar_checked: std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>>,
+    radar_expires: std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>>,
 
     id: u64,
     report: RefCell<Report>,
@@ -527,11 +527,7 @@ impl Broadcast {
             report.commentary = None;
         }
         let radar_now = self.radar_access.clock.now();
-        if self
-            .radar_checked
-            .get()
-            .is_some_and(|t| radar_now - t >= chrono::Duration::minutes(15))
-        {
+        if self.radar_expires.get().is_some_and(|t| radar_now >= t) {
             report.radar = Some("Radar snapshot expired. Check Local Radar.".into());
         }
         drop(report);
@@ -552,9 +548,9 @@ impl Broadcast {
         }
         self.rebuild();
         if self
-            .radar_checked
+            .radar_expires
             .get()
-            .is_none_or(|t| self.radar_access.clock.now() - t >= chrono::Duration::minutes(15))
+            .is_none_or(|t| self.radar_access.clock.now() >= t)
         {
             self.check_radar();
         }
@@ -643,7 +639,7 @@ impl Broadcast {
                 let (time, radar, msg) =
                     snapshot.broadcast(&ui.place, twelve, ui.radar_access.clock);
                 ui.radar.take();
-                ui.radar_checked.set(Some(time));
+                ui.radar_expires.set(Some(snapshot.broadcast_expiry(time)));
                 ui.report.borrow_mut().radar = Some(radar);
                 if ui.speaking() {
                     ui.radar_status
@@ -1107,7 +1103,7 @@ pub(super) fn show() {
         settings: settings.clone(),
         dir: voices.join(PACKAGE),
         radar_access,
-        radar_checked: Default::default(),
+        radar_expires: Default::default(),
         id,
         report: RefCell::new(report),
         transcript,

@@ -796,6 +796,12 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
             s += "No radar coverage here, so precipitation is unknown.";
             return s;
         }
+        (coverage, true) if report.source.id == "opera" => {
+            s += &format!("The surface rate map shows no precipitation areas within {radius}.");
+            if matches!(coverage, Coverage::Partial { .. }) {
+                s += " Coverage is incomplete.";
+            }
+        }
         (Coverage::Full, true) => {
             s += &format!("No precipitation detected within {radius}.");
         }

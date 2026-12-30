@@ -3,7 +3,7 @@ use super::super::shared::{
     freshness, Basis, Capabilities, Failure, RadarProvider, Reach, Report, ScanContext, SourceInfo,
 };
 use super::{
-    analyse, candidate_times, decode, object_url, Composite, Laea, OperaError, Quantity,
+    analyse, candidate_times, decode, object_url, Composite, Laea, OperaError, Quantity, Sample,
     ATTRIBUTION, CADENCE_MINUTES, DOWNLOAD_LIMIT, LICENSE_URL, MAX_AGE_MINUTES, RADIUS_KM,
     S3_BACKUP, S3_PRIMARY,
 };
@@ -17,9 +17,9 @@ const CIRRUS_PROJDEF: &str =
 const GRID_WIDTH_M: f64 = 3_800_000.0;
 const GRID_HEIGHT_M: f64 = 4_400_000.0;
 /// Earlier scans compared with the newest, minutes before it.
-const PRIORS: [i64; 2] = [10, 20];
+const PRIORS: [i64; 2] = [CADENCE_MINUTES, 2 * CADENCE_MINUTES];
 
-/// OPERA composite, surface rate first and reflectivity if no rate is found.
+/// OPERA composite, using the surface rate product.
 pub struct Opera {
     bases: Vec<String>,
     /// Host of a non-official copy, named in every report that uses it.
@@ -94,9 +94,32 @@ pub fn capabilities(quantity: Quantity) -> Capabilities {
         motion: true,
         radial_velocity: false,
         resolution_km: if quantity == Quantity::Dbzh { 1.0 } else { 2.0 },
-        cadence_minutes: CADENCE_MINUTES as u32,
+        cadence_minutes: if quantity == Quantity::Dbzh {
+            5
+        } else {
+            CADENCE_MINUTES as u32
+        },
         max_age_minutes: MAX_AGE_MINUTES,
     }
+}
+
+// A maximum echo can be aloft or earlier in the scan interval. It cannot
+// supply an instantaneous surface rate, a phase or a motion track.
+fn needs_reflectivity(rate: Sample) -> bool {
+    match rate {
+        Sample::NoCoverage => false,
+        Sample::Dry => true,
+        Sample::Value(v) => v < Quantity::Rate.wet_threshold(),
+    }
+}
+
+pub(super) fn point_note(rate: Sample, dbzh: Sample) -> Option<&'static str> {
+    if !needs_reflectivity(rate)
+        || !matches!(dbzh, Sample::Value(v) if v >= Quantity::Dbzh.wet_threshold())
+    {
+        return None;
+    }
+    Some("Radar shows a possible echo here. Precipitation at ground level is uncertain.")
 }
 
 impl RadarProvider for Opera {
@@ -114,15 +137,22 @@ impl RadarProvider for Opera {
             return Err(Failure::OutsideCoverage);
         }
         let now = ctx.clock.now();
-        // RATE is the documented CIRRUS product. A missing file and a network
+        // Use NIMBUS RATE. A missing file and a network
         // failure look alike through the shared download, so there is no
         // reflectivity fallback that could double the requests on a dead link.
         let quantity = Quantity::Rate;
         let newest = self.newest(ctx, quantity, place, now)?;
         let caps = capabilities(quantity);
         let fresh = freshness(newest.nominal, ctx.clock, &caps)?;
+        // A wholly uncovered window cannot produce a comparison or motion.
+        // Keep history at coverage edges, even if the place itself is missing.
+        let priors = if newest.cells.iter().all(|s| *s == Sample::NoCoverage) {
+            &[][..]
+        } else {
+            &PRIORS[..]
+        };
         let mut scans = vec![newest];
-        for minutes in PRIORS {
+        for &minutes in priors {
             let at = scans[0].nominal - Duration::minutes(minutes);
             match self.exact(ctx, quantity, place, at) {
                 Ok(Some(scan)) => scans.push(scan),
@@ -136,6 +166,22 @@ impl RadarProvider for Opera {
         }
         let found = analyse(&scans, RADIUS_KM);
         let mut notes = found.notes;
+        let rate = scans[0].get(scans[0].at.0, scans[0].at.1);
+        if needs_reflectivity(rate) {
+            // One matching slot only. Keep RATE usable when DBZH is missing.
+            match self.exact(ctx, Quantity::Dbzh, place, scans[0].nominal) {
+                Ok(Some(scan)) => {
+                    if let Some(note) = point_note(rate, scan.get(scan.at.0, scan.at.1)) {
+                        notes.insert(0, note.into());
+                    }
+                }
+                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+                _ => {}
+            }
+        }
+        if ctx.cancelled() {
+            return Err(Failure::Cancelled);
+        }
         if let Some(host) = &self.mirror {
             notes.insert(
                 0,
@@ -206,7 +252,17 @@ impl Opera {
                     continue;
                 }
             };
-            return match decode(&bytes, quantity, place.latitude, place.longitude, RADIUS_KM) {
+            return match decode(
+                &bytes,
+                quantity,
+                place.latitude,
+                place.longitude,
+                if quantity == Quantity::Dbzh {
+                    0.0
+                } else {
+                    RADIUS_KM
+                },
+            ) {
                 // The file must say it is the scan its name promises.
                 Ok(scan) if scan.nominal == at => Ok(Some(scan)),
                 Ok(_) => Err(Failure::Invalid(

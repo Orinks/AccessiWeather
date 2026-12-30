@@ -2,11 +2,11 @@
 
 Nothing here is real radar data. The layout (groups, attribute names, float32
 data with nodata -9999000 and undetect -8888000, LAEA 2 km grid of 1900 x 2200)
-follows the ODIM H5 2.4 conventions and what OPERA documents for CIRRUS RATE
+follows the ODIM H5 2.4 conventions and what OPERA documents for NIMBUS RATE
 composites. Values are invented: one elliptical precipitation area that moves
-exactly 3 grid columns east every 10 minutes, and a block with no coverage.
+exactly 3 grid columns east every 15 minutes, and a block with no coverage.
 
-Run with python3 + h5py + pyproj (HDF5 1.10.10, PROJ 9.4 when generated):
+Run with python3 + h5py + pyproj (HDF5 2.0.0, PROJ 9.8.1 when generated):
     python3 make_synthetic.py
 """
 import numpy as np, h5py
@@ -35,7 +35,7 @@ def grid(minutes, jitter=None):
     kr, kc = cell_of(50.45, 30.52)
     a[kr - 150 : kr + 150, kc - 150 : kc + 150] = NODATA
     # Moving area: starts 24 cells (48 km) west and 4 cells south of Amsterdam.
-    shift = 3 * (minutes // 10)
+    shift = 3 * (minutes // 15)
     if jitter is not None:
         shift = jitter
     cr, cc = r + 4, c - 24 + shift
@@ -82,8 +82,8 @@ def write(path, when, data):
         q.attrs["nodata"] = NODATA
         q.attrs["undetect"] = UNDETECT
 
-for minutes, stamp in [(0, "202612291800"), (10, "202612291810"), (20, "202612291820")]:
+for minutes, stamp in [(0, "202612291800"), (15, "202612291815"), (30, "202612291830")]:
     write(f"synthetic-rate-{stamp}.h5", stamp, grid(minutes))
 # Disagreeing scans: the area jumps back and forth, so no motion is justified.
-for stamp, j in [("202612291900", 0), ("202612291910", 9), ("202612291920", 2)]:
+for stamp, j in [("202612291900", 0), ("202612291915", 9), ("202612291930", 2)]:
     write(f"synthetic-jumpy-rate-{stamp}.h5", stamp, grid(0, jitter=j))
