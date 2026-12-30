@@ -132,6 +132,7 @@ fn sample() -> Snapshot {
         footprint: vec![],
         landmark: None,
         rate: None,
+        quality: None,
         intensity: None,
         max_dbz: None,
         motion: None,
@@ -140,6 +141,7 @@ fn sample() -> Snapshot {
     let mut rain = echo(PrecipKind::Rain, 7. * shared::KM_PER_MILE, 315., 19., 16);
     rain.rate = Some(shared::Rate {
         peak: 3.2,
+        here: None,
         measure: shared::RateMeasure::Rainfall,
         complete: true,
     });
@@ -229,7 +231,7 @@ fn precipitation_rows(report: &Report, units: Units) -> Vec<PrecipRow> {
                 {
                     label += &format!(
                         ". Highest available estimate in this group is {}",
-                        rate.phrase().trim_start_matches("estimated peak rate ")
+                        rate.phrase()
                     );
                 }
                 let mut details = format!(
@@ -647,6 +649,7 @@ mod tests {
             points: 1,
             rate: rate.map(|peak| shared::Rate {
                 peak,
+                here: None,
                 measure: shared::RateMeasure::Rainfall,
                 complete: true,
             }),
@@ -676,7 +679,7 @@ mod tests {
         let place = Location::new("Home", 40., -90.).with_country("US");
         let (_, text, _) = snapshot.broadcast(&place, true, Clock::Live);
         assert!(text.contains("No recent storm cells reported"));
-        assert!(text.contains("3.2 millimeters per hour, nearest edge about 7 miles northwest"));
+        assert!(text.contains("Rain, nearest edge about 7 miles northwest, heaviest estimated rate in this area 3.2 millimeters per hour"));
         assert!(text.contains("Snow, nearest edge about 33 miles north"));
         assert!(!text.contains("No precipitation"));
     }

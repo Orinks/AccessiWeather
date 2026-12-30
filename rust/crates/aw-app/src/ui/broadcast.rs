@@ -1623,6 +1623,137 @@ mod tests {
         assert!(report.contains("Salem") && report.contains("saved report"));
         assert!(!report.contains("Current conditions"));
     }
+    /// Serves NOAA's archived MRMS files from testdata by file name, the
+    /// way the archive bucket would. Anything else is missing.
+    struct NoaaArchive;
+    impl aw_providers::http::HttpClient for NoaaArchive {
+        fn get_json(&self, url: &str) -> Result<serde_json::Value, aw_providers::http::HttpError> {
+            Err(aw_providers::http::HttpError::MissingFixture(url.into()))
+        }
+        fn get_binary(
+            &self,
+            url: &str,
+            _: usize,
+        ) -> Result<Vec<u8>, aw_providers::http::HttpError> {
+            let missing = || aw_providers::http::HttpError::MissingFixture(url.into());
+            let path = url
+                .strip_prefix(aw_providers::radar::precipitation::provider::ARCHIVE)
+                .ok_or_else(missing)?;
+            let name = path.rsplit('/').next().ok_or_else(missing)?;
+            let root =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/radar");
+            std::fs::read(root.join(name))
+                .or_else(|_| std::fs::read(root.join("archive-20261128").join(name)))
+                .map_err(|_| missing())
+        }
+    }
+
+    /// Milestone check: the radar words come from the archived NOAA grid,
+    /// not from the forecast. One neutral forecast, with and without radar.
+    #[test]
+    fn archived_noaa_replay_adds_map_rain_and_snow_to_an_identical_neutral_forecast() {
+        use aw_core::model::{Forecast, ForecastPeriod};
+        use aw_providers::radar::shared::{Clock, ScanCache};
+        let at: chrono::DateTime<chrono::Utc> = "2026-11-28T18:44:00Z".parse().unwrap();
+        let settings = AppSettings {
+            time_format_12hour: true,
+            temperature_unit: "fahrenheit".into(),
+            ..Default::default()
+        };
+        let cache = ScanCache::default();
+        let cancel = AtomicBool::new(false);
+        let neutral = Forecast {
+            periods: vec![ForecastPeriod {
+                name: "This Afternoon".into(),
+                detailed_forecast: Some("Cloudy, with a high near 38. Light west wind.".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (name, lat, lon, zone, want, other) in [
+            (
+                "Michigan fixture point",
+                44.465,
+                -85.055,
+                "America/Detroit",
+                "Rain",
+                "Snow",
+            ),
+            (
+                "Wyoming fixture point",
+                43.605,
+                -105.225,
+                "America/Denver",
+                "Snow",
+                "Freezing",
+            ),
+        ] {
+            let mut place = aw_core::Location::new(name, lat, lon).with_country("US");
+            place.timezone = Some(zone.into());
+            let mut data = WeatherData::new(place.clone());
+            data.forecast = Some(neutral.clone());
+            let forecast = script(&data, &settings, at);
+            let without = Report {
+                forecast: forecast.clone(),
+                ..Default::default()
+            };
+            let snapshot = super::super::local_radar::load(
+                &NoaaArchive,
+                &place,
+                Clock::Archived(at),
+                &cache,
+                &cancel,
+            );
+            let (time, radar, msg) = snapshot.broadcast(&place, true, Clock::Archived(at));
+            assert_eq!(time, at);
+            assert_eq!(msg, "Archived radar replay added.");
+            let with = Report {
+                forecast: script(&data, &settings, at),
+                radar: Some(radar.clone()),
+                ..Default::default()
+            };
+            assert_eq!(with.forecast, without.forecast, "forecast must not change");
+            let plain = without.text();
+            for word in ["rain", "snow", "precipitation"] {
+                assert!(!plain.to_lowercase().contains(word), "{word} in {plain}");
+            }
+            let spoken = with.text();
+            assert!(spoken.starts_with(&forecast));
+            assert!(
+                radar.contains(&format!("within 60 miles. {want}"))
+                    && radar.contains("at or near the location"),
+                "{radar}"
+            );
+            assert!(
+                radar.contains("Archived NOAA MRMS scan from November 28"),
+                "{radar}"
+            );
+            assert!(radar.contains("not live") && radar.contains("archived replay"));
+            assert!(!radar.contains(&format!("{other} at or near")));
+            // MRMS RadarQualityIndex is 1.0 at the Michigan point and 0.0 at
+            // the Wyoming point, so only Wyoming carries the caveat.
+            let caveat = "Snow at or near the location. Radar quality is low here";
+            assert_eq!(radar.contains(caveat), want == "Snow", "{radar}");
+            if want == "Rain" {
+                // Timestamp-matched 18:44 rate grid from the same archive.
+                assert!(radar.contains("Rain at or near the location, estimated rate here 1.9 millimeters per hour, heaviest in this area 9.8 millimeters per hour"), "{radar}");
+            }
+            // AW_TRANSCRIPT_DIR=dir saves both transcripts for review.
+            if let Some(dir) = std::env::var_os("AW_TRANSCRIPT_DIR") {
+                let path = std::path::Path::new(&dir)
+                    .join(format!("archived-broadcast-{}.txt", want.to_lowercase()));
+                std::fs::write(path, &spoken).unwrap();
+            }
+        }
+        // The production guard still refuses the same scan on a live clock.
+        let place =
+            aw_core::Location::new("Michigan fixture point", 44.465, -85.055).with_country("US");
+        let live =
+            super::super::local_radar::load(&NoaaArchive, &place, Clock::Live, &cache, &cancel);
+        let (_, text, _) = live.broadcast(&place, true, Clock::Live);
+        assert!(!text.contains("Rain at or near"), "{text}");
+    }
+
     #[test]
     fn radar_goes_before_sign_off_and_keeps_commentary() {
         let data = WeatherData::new(aw_core::Location::new("Salem", 44.9, -123.0));

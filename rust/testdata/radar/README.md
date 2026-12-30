@@ -19,6 +19,8 @@ Download and extract the [national place file](https://www2.census.gov/geo/docs/
 
 From `rust/`, run `cargo xtask radar-places /path/to/2024_Gaz_place_national.txt` and then `cargo test --workspace radar`. The generator removes at most one exact suffix from `NAME` when the Census legal/statistical area description (`LSAD`) calls for it. For example, `Kansas City city` (25) becomes `Kansas City`. `Carson City` (00) stays unchanged.
 
+At the Michigan point the 18:44 rate is 1.9 millimeters per hour and the radar quality index is 1.0. At the Wyoming point the quality index is 0.0, so the snow classification there is reported with a low-quality caveat. An independent eccodes 2.34.1 decode of the same objects gave the same values.
+
 ### Canadian places
 
 `crates/aw-providers/src/radar/ca-places-naturalearth.json.gz` holds the 255 Canadian records (`adm0_a3` CAN) of the public-domain [Natural Earth](https://www.naturalearthdata.com/) 10m populated places, from `geojson/ne_10m_populated_places_simple.geojson` in nvkelso/natural-earth-vector at commit ca96624a56bd078437bca8184e78163e5039ad19 (SHA-256 `fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f`). Each record keeps `name`, `latitude` and `longitude` rounded to four decimals, grouped by `adm1name`. This is far sparser than the US file, so many Canadian echoes have no landmark. A denser source (Statistics Canada population centres or the Canadian Geographical Names Database) needs a host that is blocked from the build container.

@@ -168,6 +168,8 @@ pub enum RateMeasure {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rate {
     pub peak: f64,
+    /// Rate at the location itself, when the location is inside the echo.
+    pub here: Option<f64>,
     pub measure: RateMeasure,
     /// False when part of the echo had no rate value.
     pub complete: bool,
@@ -175,18 +177,20 @@ pub struct Rate {
 
 impl Rate {
     pub fn phrase(&self) -> String {
+        if self.peak < 0.05 {
+            return match self.measure {
+                RateMeasure::SnowDepth => "under 0.1 centimeters of snow per hour".into(),
+                _ => "under 0.1 millimeters per hour".into(),
+            };
+        }
         match self.measure {
             RateMeasure::Rainfall => {
-                format!("estimated peak rate {:.1} millimeters per hour", self.peak)
+                format!("{:.1} millimeters per hour", self.peak)
             }
-            RateMeasure::LiquidEquivalent => format!(
-                "estimated peak rate {:.1} millimeters per hour liquid equivalent",
-                self.peak
-            ),
-            RateMeasure::SnowDepth => format!(
-                "estimated peak rate {:.1} centimeters of snow per hour",
-                self.peak
-            ),
+            RateMeasure::LiquidEquivalent => {
+                format!("{:.1} millimeters per hour liquid equivalent", self.peak)
+            }
+            RateMeasure::SnowDepth => format!("{:.1} centimeters of snow per hour", self.peak),
         }
     }
 }
@@ -252,6 +256,9 @@ pub struct Echo {
     pub footprint: Vec<u32>,
     pub landmark: Option<String>,
     pub rate: Option<Rate>,
+    /// Share of the echo's points that the source rates as good radar
+    /// quality, 0 to 1. `None` when the source gives no quality.
+    pub quality: Option<f64>,
     /// Source-assigned class, for example ECCC light, moderate or heavy.
     pub intensity: Option<Intensity>,
     pub max_dbz: Option<f64>,
@@ -496,10 +503,7 @@ impl Echo {
             Some(i) => format!("{} {}", i.word(), self.kind.name().to_lowercase()),
             None => self.kind.name().into(),
         };
-        let kind = match &self.rate {
-            Some(rate) => format!("{name}, {}", rate.phrase()),
-            None => name,
-        };
+        let kind = name;
         let mut label = if self.nearest_km < 1. {
             format!("{kind} at or near the location")
         } else {
@@ -514,6 +518,27 @@ impl Echo {
         }
         if let Some(near) = &self.landmark {
             label += &format!(", {near}");
+        }
+        if let Some(rate) = &self.rate {
+            match rate.here {
+                Some(here) => {
+                    let here = Rate {
+                        peak: here,
+                        ..*rate
+                    };
+                    label += &format!(
+                        ", estimated rate here {}, heaviest in this area {}",
+                        here.phrase(),
+                        rate.phrase()
+                    );
+                }
+                None => {
+                    label += &format!(", heaviest estimated rate in this area {}", rate.phrase())
+                }
+            }
+        }
+        if self.quality.is_some_and(|q| q < 0.5) {
+            label += ". Radar quality is low here, so this may not be a radar detection. Treat it as uncertain";
         }
         if let Some(m) = self.motion.as_ref().filter(|m| m.scans >= 2) {
             label += &format!(
@@ -739,6 +764,7 @@ mod tests {
             footprint: vec![],
             landmark: None,
             rate: None,
+            quality: None,
             intensity: None,
             max_dbz: None,
             motion: None,
@@ -817,13 +843,14 @@ mod tests {
         e.intensity = Some(Intensity::Moderate);
         e.rate = Some(Rate {
             peak: 1.5,
+            here: None,
             measure: RateMeasure::SnowDepth,
             complete: true,
         });
         let label = e.label(Units::Metric);
         assert!(
             label
-                .starts_with("Moderate snow, estimated peak rate 1.5 centimeters of snow per hour"),
+                .starts_with("Moderate snow, nearest edge about 10 kilometers east, heaviest estimated rate in this area 1.5 centimeters of snow per hour"),
             "{label}"
         );
         e.kind = PrecipKind::FreezingRain;

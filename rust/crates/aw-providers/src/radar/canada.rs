@@ -22,11 +22,13 @@
 //!
 //! Not yet verified against a real file, because the ECCC hosts are blocked
 //! from the build container: the GeoTIFF CRS of a WCS response (requested as
-//! EPSG:4326 here), whether no-coverage cells carry GDAL_NODATA, which value
-//! means "no precipitation" in the type product (0 is assumed), and the exact
-//! Datamart directory under `WXO-DD`. Each of those fails safe: an unexpected
-//! CRS is refused, unmarked coverage is reported as partial, and an unknown
-//! type code makes coverage partial instead of being read as dry.
+//! EPSG:4326 here), that WCS serves these layers as numeric GeoTIFF, which
+//! value means "no precipitation" in the type product (0 is assumed), the
+//! values of the coverage layers (positive is assumed to mean covered), and
+//! the Datamart directories. Each of those fails safe: an unexpected CRS is
+//! refused, a dry cell counts as covered only where the coverage layer says
+//! so (otherwise coverage is partial), and an unknown type code is treated as
+//! missing rather than dry.
 #[path = "canada/geotiff.rs"]
 mod geotiff;
 
@@ -41,7 +43,7 @@ use geotiff::GeoTiff;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 pub const GEOMET: &str = "https://geo.weather.gc.ca/geomet";
-pub const DATAMART: &str = "https://dd.weather.gc.ca";
+pub const HPFX: &str = "https://hpfx.collab.science.gc.ca";
 /// One WCS subset is far smaller; this only stops a runaway response.
 const SUBSET_LIMIT: usize = 8 * 1024 * 1024;
 /// Scans tried, newest first, before giving up as unavailable.
@@ -57,6 +59,11 @@ pub enum Layer {
     Rain,
     Snow,
     Type,
+    /// Where the rain composite has radar coverage at this time.
+    RainCoverage,
+    /// Where the precipitation type product has coverage (240 km from
+    /// Canadian radars, 230 km from US radars).
+    TypeCoverage,
 }
 
 impl Layer {
@@ -65,6 +72,8 @@ impl Layer {
             Layer::Rain => "RADAR_1KM_RRAI",
             Layer::Snow => "RADAR_1KM_RSNO",
             Layer::Type => "Radar_1km_SfcPrecipType",
+            Layer::RainCoverage => "RADAR_COVERAGE_RRAI",
+            Layer::TypeCoverage => "Radar-Coverage_SfcPrecipType",
         }
     }
     /// Datamart file name, as documented.
@@ -74,6 +83,8 @@ impl Layer {
             Layer::Rain => format!("{t}_MSC_Radar-Composite_MMHR_1km.tif"),
             Layer::Snow => format!("{t}_MSC_Radar-Composite_CMHR_1km.tif"),
             Layer::Type => format!("{t}_MSC_Radar-Composite_SfcPrecipType_1km.tif"),
+            // Coverage is only documented as a GeoMet layer.
+            Layer::RainCoverage | Layer::TypeCoverage => String::new(),
         }
     }
 }
@@ -91,17 +102,21 @@ pub fn wcs_url(layer: Layer, at: DateTime<Utc>, place: &Location, radius_km: f64
     )
 }
 
-/// The full Datamart file. Unverified directory, kept for archived replays.
-pub fn datamart_url(layer: Layer, at: DateTime<Utc>) -> String {
+/// The full Datamart file on the HPFX mirror, at the documented directory
+/// (`{YYYYMMDD}/radar/composite` and `/radar/sptp`). Not fetched yet: kept
+/// for archived replays beyond GeoMet's 3 hours once checked against the
+/// live server. `None` for layers the Datamart doesn't carry.
+pub fn datamart_url(layer: Layer, at: DateTime<Utc>) -> Option<String> {
     let dir = match layer {
         Layer::Type => "sptp",
-        _ => "composite",
+        Layer::Rain | Layer::Snow => "composite",
+        Layer::RainCoverage | Layer::TypeCoverage => return None,
     };
-    format!(
-        "{DATAMART}/{}/WXO-DD/radar/{dir}/{}",
+    Some(format!(
+        "{HPFX}/{}/radar/{dir}/{}",
         at.format("%Y%m%d"),
         layer.file_name(at)
-    )
+    ))
 }
 
 fn bbox(place: &Location, radius_km: f64) -> (f64, f64, f64, f64) {
@@ -204,8 +219,14 @@ pub fn reach(place: &Location) -> Reach {
         }
     };
     if !canadian {
-        // NOAA MRMS covers US places directly.
-        Reach::Outside
+        // NOAA MRMS covers the contiguous US directly. ECCC's composite also
+        // takes in MRMS's Alaska and Hawaii domains, which the CONUS MRMS
+        // provider doesn't read, so offer those as edge coverage.
+        if aw_core::is_us_location(place) && place.longitude < -130. {
+            Reach::Edge
+        } else {
+            Reach::Outside
+        }
     } else if place.latitude > 61. {
         // Few radars in the far north; Iqaluit and Whitehorse lie outside range.
         Reach::Edge
@@ -219,6 +240,7 @@ pub struct Grids {
     rain: Vec<u8>,
     snow: Option<Vec<u8>>,
     kind: Option<Vec<u8>>,
+    coverage: Option<Vec<u8>>,
 }
 
 fn scan_at(
@@ -246,7 +268,21 @@ fn scan_at(
         Err(Failure::Cancelled) => return Err(Failure::Cancelled),
         r => r.ok(),
     };
-    Ok(Grids { rain, snow, kind })
+    // Coverage for whichever grid decides wet or dry.
+    let coverage = match get(if kind.is_some() {
+        Layer::TypeCoverage
+    } else {
+        Layer::RainCoverage
+    }) {
+        Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+        r => r.ok(),
+    };
+    Ok(Grids {
+        rain,
+        snow,
+        kind,
+        coverage,
+    })
 }
 
 /// One cell as the source states it.
@@ -426,6 +462,10 @@ fn max_intensity(a: Option<Intensity>, b: Option<Intensity>) -> Option<Intensity
 
 pub struct Decoded {
     pub areas: Vec<Area>,
+    /// Rain (mm/h) and snow (cm/h) rate at the location's own cell.
+    pub here: (Option<f64>, Option<f64>),
+    /// The location's id on the same lattice as [`Area::footprint`].
+    pub here_id: Option<u32>,
     pub coverage: Coverage,
     /// Areas too small to list.
     pub specks: usize,
@@ -433,17 +473,35 @@ pub struct Decoded {
     pub unknown_codes: bool,
 }
 
+/// A cell's id on a global lattice with the grid's own spacing.
+fn lattice_id(g: &geotiff::Georef, lat: f64, lon: f64) -> u32 {
+    let col = ((lon + 180.) / g.dx).floor().max(0.) as u32;
+    let row = ((90. - lat) / g.dy).floor().max(0.) as u32;
+    row.saturating_mul((360. / g.dx).ceil() as u32)
+        .saturating_add(col)
+}
+
 /// A cell with its distance (km), bearing and centre.
 type Placed = (Cell, f64, f64, (f64, f64));
 
 /// Group the grids for one scan into areas around `place`.
-pub fn decode(
-    rain: &[u8],
-    snow: Option<&[u8]>,
-    kind: Option<&[u8]>,
-    place: &Location,
-    radius_km: f64,
-) -> Result<Decoded, Failure> {
+/// The GeoTIFFs of one scan. Only `rain` is required.
+#[derive(Clone, Copy, Default)]
+pub struct Layers<'a> {
+    pub rain: &'a [u8],
+    pub snow: Option<&'a [u8]>,
+    pub kind: Option<&'a [u8]>,
+    /// The coverage layer matching `kind` when present, else the rain one.
+    pub coverage: Option<&'a [u8]>,
+}
+
+pub fn decode(layers: Layers<'_>, place: &Location, radius_km: f64) -> Result<Decoded, Failure> {
+    let Layers {
+        rain,
+        snow,
+        kind,
+        coverage,
+    } = layers;
     let bad = |e: geotiff::Error| {
         Failure::Invalid(format!(
             "Environment Canada radar grid could not be read: {e}."
@@ -454,10 +512,13 @@ pub fn decode(
     let snow = snow.and_then(|b| Window::read(b, place, radius_km).ok());
     let kind = kind.and_then(|b| Window::read(b, place, radius_km).ok());
     let master = kind.as_ref().unwrap_or(&rain);
-    let marked = master.nodata.is_some();
+    // ECCC's coverage layer. Assumed: a positive value means covered. Not yet
+    // checked against a real file, so anything else counts as not covered.
+    let coverage = coverage.and_then(|b| Window::read(b, place, radius_km).ok());
     let n = master.cols * master.rows;
     let mut cells: Vec<Option<Placed>> = vec![None; n];
-    let (mut inside, mut covered, mut unknown) = (0usize, 0usize, false);
+    let (mut inside, mut wet_or_confirmed, mut dry_unconfirmed, mut unknown) =
+        (0usize, 0usize, 0usize, false);
     for (i, slot) in cells.iter_mut().enumerate() {
         let (lat, lon) = master.centre(i);
         let d = distance(place.latitude, place.longitude, lat, lon) * KM_PER_MILE;
@@ -480,21 +541,26 @@ pub fn decode(
                 unknown = true;
                 continue;
             }
-            _ => covered += 1,
+            Cell::Dry => match &coverage {
+                Some(c) if c.at(lat, lon).is_some_and(|v| v > 0.) => wet_or_confirmed += 1,
+                Some(_) => continue,
+                None => dry_unconfirmed += 1,
+            },
+            Cell::Wet(..) => wet_or_confirmed += 1,
         }
         let b = bearing(place.latitude, place.longitude, lat, lon);
         *slot = Some((cell, d, b, (lat, lon)));
     }
-    let coverage = if covered == 0 {
-        Coverage::None
-    } else if covered < inside || unknown || !marked {
-        // Without a no-data marker a zero may be outside radar range, so the
-        // dry part can't be called clear.
-        Coverage::Partial {
-            covered: marked.then_some(covered as f64 / inside as f64),
-        }
-    } else {
-        Coverage::Full
+    // A dry cell counts as covered only where the coverage layer says so.
+    // A zero alone may lie outside radar range.
+    let coverage = match coverage {
+        Some(_) if wet_or_confirmed == 0 => Coverage::None,
+        Some(_) if wet_or_confirmed < inside || unknown => Coverage::Partial {
+            covered: Some(wet_or_confirmed as f64 / inside as f64),
+        },
+        Some(_) => Coverage::Full,
+        None if wet_or_confirmed + dry_unconfirmed == 0 => Coverage::None,
+        None => Coverage::Partial { covered: None },
     };
     let cols = master.cols;
     let mut areas = Vec::new();
@@ -573,8 +639,17 @@ pub fn decode(
         }
     }
     areas.sort_by(|a, b| a.nearest_km.total_cmp(&b.nearest_km));
+    let here = (
+        rain.at(place.latitude, place.longitude)
+            .filter(|r| (0.0..=1000.).contains(r)),
+        snow.as_ref()
+            .and_then(|s| s.at(place.latitude, place.longitude))
+            .filter(|s| (0.0..=100.).contains(s)),
+    );
     Ok(Decoded {
         areas,
+        here,
+        here_id: Some(lattice_id(&master.georef, place.latitude, place.longitude)),
         coverage,
         specks,
         typed: kind.is_some(),
@@ -590,9 +665,12 @@ fn report(
     grids: &Grids,
 ) -> Result<Report, Failure> {
     let d = decode(
-        &grids.rain,
-        grids.snow.as_deref(),
-        grids.kind.as_deref(),
+        Layers {
+            rain: &grids.rain,
+            snow: grids.snow.as_deref(),
+            kind: grids.kind.as_deref(),
+            coverage: grids.coverage.as_deref(),
+        },
         place,
         radius_km,
     )?;
@@ -633,18 +711,25 @@ pub fn to_report(
             points: a.cells,
             footprint: a.footprint.clone(),
             landmark: landmark(place, a.nearest_km, a.bearing_deg),
-            rate: match a.kind {
-                PrecipKind::Snow => a.peak_snow_cm_hr.map(|peak| Rate {
-                    peak,
-                    measure: RateMeasure::SnowDepth,
-                    complete: a.snow_complete,
-                }),
-                _ => a.peak_rain_mm_hr.map(|peak| Rate {
-                    peak,
-                    measure: RateMeasure::Rainfall,
-                    complete: a.rain_complete,
-                }),
+            rate: {
+                let inside = d.here_id.is_some_and(|id| a.footprint.contains(&id));
+                match a.kind {
+                    PrecipKind::Snow => a.peak_snow_cm_hr.map(|peak| Rate {
+                        peak,
+                        here: d.here.1.filter(|_| inside),
+                        measure: RateMeasure::SnowDepth,
+                        complete: a.snow_complete,
+                    }),
+                    _ => a.peak_rain_mm_hr.map(|peak| Rate {
+                        peak,
+                        here: d.here.0.filter(|_| inside),
+                        measure: RateMeasure::Rainfall,
+                        complete: a.rain_complete,
+                    }),
+                }
             },
+            // ECCC gives no per-cell quality index in these layers.
+            quality: None,
             intensity: a.intensity,
             max_dbz: None,
             motion: None,
@@ -712,7 +797,7 @@ mod tests {
 
     /// Rain band 30-40 km west, snow 50 km north, freezing rain at the
     /// location's east edge, no data south of 43.2.
-    fn scene(p: &Location) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn scene(p: &Location) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let west = |lat: f64, lon: f64| {
             (p.longitude - 0.5..p.longitude - 0.37).contains(&lon) && (lat - p.latitude).abs() < 0.1
         };
@@ -770,15 +855,26 @@ mod tests {
                 0.
             }
         });
-        (rain, snow, kind)
+        let coverage = grid(p, Some("-1"), |lat, _| if nodata(lat) { 0. } else { 1. });
+        (rain, snow, kind, coverage)
     }
 
     #[test]
     fn synthetic_scene_gives_type_distance_rate_and_partial_coverage() {
         let p = toronto();
-        let (rain, snow, kind) = scene(&p);
+        let (rain, snow, kind, coverage) = scene(&p);
         let radius = RADIUS_MILES * KM_PER_MILE;
-        let d = decode(&rain, Some(&snow), Some(&kind), &p, radius).unwrap();
+        let d = decode(
+            Layers {
+                rain: &rain,
+                snow: Some(&snow),
+                kind: Some(&kind),
+                coverage: Some(&coverage),
+            },
+            &p,
+            radius,
+        )
+        .unwrap();
         assert_eq!(d.specks, 1);
         assert!(
             matches!(d.coverage, Coverage::Partial { covered: Some(f) } if f > 0.5 && f < 0.95)
@@ -807,7 +903,17 @@ mod tests {
         let snow_area = &d.areas[2];
         assert_eq!(snow_area.peak_rain_mm_hr, None, "no rain rate for snow");
         assert_eq!(snow_area.footprint.len(), snow_area.cells);
-        let again = decode(&rain, Some(&snow), Some(&kind), &p, radius).unwrap();
+        let again = decode(
+            Layers {
+                rain: &rain,
+                snow: Some(&snow),
+                kind: Some(&kind),
+                coverage: Some(&coverage),
+            },
+            &p,
+            radius,
+        )
+        .unwrap();
         assert_eq!(again.areas[2].footprint, snow_area.footprint, "stable ids");
         assert!((snow_area.peak_snow_cm_hr.unwrap() - 1.8).abs() < 1e-6);
         assert!((49.0..52.0).contains(&snow_area.nearest_km));
@@ -833,38 +939,118 @@ mod tests {
     fn missing_data_is_never_reported_as_dry() {
         let p = toronto();
         let radius = 50.;
+        let typed = |kind: &[u8], coverage: Option<&[u8]>| {
+            decode(
+                Layers {
+                    rain: kind,
+                    snow: None,
+                    kind: Some(kind),
+                    coverage,
+                },
+                &p,
+                radius,
+            )
+            .unwrap()
+        };
+        let covered = grid(&p, Some("-1"), |_, _| 1.);
         let empty = grid(&p, Some("-1"), |_, _| -1.);
-        let d = decode(&empty, None, Some(&empty), &p, radius).unwrap();
-        assert_eq!(d.coverage, Coverage::None);
+        assert_eq!(typed(&empty, Some(&covered)).coverage, Coverage::None);
+        assert_eq!(typed(&empty, None).coverage, Coverage::None);
         let dry = grid(&p, Some("-1"), |_, _| 0.);
-        let d = decode(&dry, None, Some(&dry), &p, radius).unwrap();
+        let d = typed(&dry, Some(&covered));
         assert_eq!(d.coverage, Coverage::Full);
         assert!(d.areas.is_empty());
-        // No GDAL_NODATA: zeros may be outside radar range.
+        // Without the coverage layer a zero may lie outside radar range, even
+        // with a no-data marker.
+        assert_eq!(
+            typed(&dry, None).coverage,
+            Coverage::Partial { covered: None }
+        );
         let unmarked = grid(&p, None, |_, _| 0.);
-        let d = decode(&unmarked, None, Some(&unmarked), &p, radius).unwrap();
-        assert_eq!(d.coverage, Coverage::Partial { covered: None });
+        assert_eq!(
+            typed(&unmarked, None).coverage,
+            Coverage::Partial { covered: None }
+        );
+        // Review repro: zeros in a quarter that the coverage layer leaves out.
+        let quarter = grid(&p, Some("-1"), |lat, lon| {
+            if lat > p.latitude && lon > p.longitude {
+                0.
+            } else {
+                1.
+            }
+        });
+        let d = typed(&dry, Some(&quarter));
+        assert!(
+            matches!(d.coverage, Coverage::Partial { covered: Some(f) } if (0.7..0.8).contains(&f)),
+            "{:?}",
+            d.coverage
+        );
         // Undocumented type codes are not dry either.
         let odd = grid(&p, Some("-1"), |_, _| 999.);
-        let d = decode(&dry, None, Some(&odd), &p, radius).unwrap();
-        assert_eq!(d.coverage, Coverage::None);
+        assert_eq!(typed(&odd, Some(&covered)).coverage, Coverage::None);
         // A grid that stops short of the radius is partial.
         let half = grid(
             &p,
             Some("-1"),
             |_, lon| if lon < p.longitude { -1. } else { 0. },
         );
-        let d = decode(&half, None, Some(&half), &p, radius).unwrap();
+        let d = typed(&half, Some(&covered));
         assert!(
             matches!(d.coverage, Coverage::Partial { covered: Some(f) } if (0.4..0.6).contains(&f))
         );
     }
 
     #[test]
+    fn rate_at_the_location_only_when_inside_the_echo() {
+        let p = toronto();
+        let kind = grid(&p, Some("-1"), |_, lon| {
+            if lon < p.longitude + 0.3 {
+                320.
+            } else {
+                0.
+            }
+        });
+        let rain = grid(&p, Some("-1"), |_, lon| {
+            if lon < p.longitude + 0.3 {
+                7.5
+            } else {
+                0.
+            }
+        });
+        let covered = grid(&p, Some("-1"), |_, _| 1.);
+        let at: DateTime<Utc> = "2026-12-29T23:30:00Z".parse().unwrap();
+        let layers = Layers {
+            rain: &rain,
+            snow: None,
+            kind: Some(&kind),
+            coverage: Some(&covered),
+        };
+        let d = decode(layers, &p, 50.).unwrap();
+        let r = to_report(&d, &p, at, Freshness::Archived, 50.);
+        let rate = r.echoes[0].rate.unwrap();
+        assert_eq!((rate.peak, rate.here), (7.5, Some(7.5)));
+        assert_eq!(r.echoes[0].quality, None);
+        // Moved 40 km east, the place is outside the echo.
+        let mut east = p.clone();
+        east.longitude += 0.5;
+        let d = decode(layers, &east, 50.).unwrap();
+        let r = to_report(&d, &east, at, Freshness::Archived, 50.);
+        assert_eq!(r.echoes[0].rate.unwrap().here, None);
+    }
+
+    #[test]
     fn without_type_grid_echoes_are_untyped_and_have_no_rate() {
         let p = toronto();
-        let (rain, _, _) = scene(&p);
-        let d = decode(&rain, None, None, &p, 97.).unwrap();
+        let (rain, _, _, _) = scene(&p);
+        let d = decode(
+            Layers {
+                rain: &rain,
+                ..Default::default()
+            },
+            &p,
+            97.,
+        )
+        .unwrap();
         assert!(!d.typed);
         assert!(d.areas.iter().all(|a| a.kind == PrecipKind::Precipitation));
         assert!(d.areas.iter().all(|a| a.peak_rain_mm_hr.is_none()));
@@ -900,6 +1086,14 @@ mod tests {
         nyc.country_code = Some("US".into());
         assert_eq!(reach(&nyc), Reach::Outside);
         assert_eq!(reach(&Location::new("Paris", 48.85, 2.35)), Reach::Outside);
+        for (name, lat, lon) in [("Anchorage", 61.22, -149.9), ("Honolulu", 21.31, -157.86)] {
+            let mut l = Location::new(name, lat, lon);
+            l.country_code = Some("US".into());
+            assert_eq!(reach(&l), Reach::Edge, "{name}");
+        }
+        let mut utqiagvik = Location::new("Utqiagvik", 71.29, -156.79);
+        utqiagvik.country_code = Some("US".into());
+        assert_eq!(reach(&utqiagvik), Reach::Outside, "north of the composite");
         assert_eq!(
             reach(&Location::new("Vancouver", 49.28, -123.12)),
             Reach::Covered
@@ -917,6 +1111,13 @@ mod tests {
             Layer::Type.file_name(at),
             "20240110T0030Z_MSC_Radar-Composite_SfcPrecipType_1km.tif"
         );
+        assert_eq!(
+            datamart_url(Layer::Type, at).as_deref(),
+            Some("https://hpfx.collab.science.gc.ca/20240110/radar/sptp/20240110T0030Z_MSC_Radar-Composite_SfcPrecipType_1km.tif")
+        );
+        assert_eq!(datamart_url(Layer::TypeCoverage, at), None);
+        assert!(wcs_url(Layer::TypeCoverage, at, &toronto(), 97.)
+            .contains("COVERAGEID=Radar-Coverage_SfcPrecipType&"));
         let url = wcs_url(Layer::Snow, at, &toronto(), 97.);
         assert!(url.starts_with("https://geo.weather.gc.ca/geomet?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage&COVERAGEID=RADAR_1KM_RSNO"));
         assert!(url.contains("&TIME=2024-01-10T00:30:00Z") && url.contains("FORMAT=image/tiff"));
@@ -948,7 +1149,7 @@ mod tests {
     #[test]
     fn scan_tries_older_steps_and_respects_cancel_and_age() {
         let p = toronto();
-        let (rain, snow, kind) = scene(&p);
+        let (rain, snow, kind, coverage) = scene(&p);
         // An archived clock at 23:20 asks for the 23:18 scan only.
         let tag = |l: Layer| format!("COVERAGEID={}&", l.coverage_id());
         let at = "TIME=2026-12-29T23:18";
@@ -956,6 +1157,7 @@ mod tests {
             (tag(Layer::Rain), rain.clone()),
             (tag(Layer::Snow), snow.clone()),
             (tag(Layer::Type), kind.clone()),
+            (tag(Layer::TypeCoverage), coverage.clone()),
         ];
         let http = Fake {
             asked: Mutex::default(),
@@ -976,11 +1178,11 @@ mod tests {
             r.scanned,
             "2026-12-29T23:18:00Z".parse::<DateTime<Utc>>().unwrap()
         );
-        assert_eq!(http.asked.lock().unwrap().len(), 3);
+        assert_eq!(http.asked.lock().unwrap().len(), 4);
         assert!(http.asked.lock().unwrap().iter().all(|u| u.contains(at)));
         // Again: served from the shared cache.
         Eccc.scan(&ctx, &p).unwrap();
-        assert_eq!(http.asked.lock().unwrap().len(), 3);
+        assert_eq!(http.asked.lock().unwrap().len(), 4);
 
         cancel.store(true, std::sync::atomic::Ordering::Release);
         assert_eq!(Eccc.scan(&ctx, &p).unwrap_err(), Failure::Cancelled);
