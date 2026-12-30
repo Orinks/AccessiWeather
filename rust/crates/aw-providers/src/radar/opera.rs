@@ -165,7 +165,8 @@ impl Grid {
 pub enum Sample {
     /// No radar sees this cell (ODIM `nodata`), or it lies off the grid.
     NoCoverage,
-    /// Radars cover it and detected nothing (ODIM `undetect`).
+    /// Covered but undetected in this quantity (ODIM `undetect`). A RATE
+    /// non-detection does not rule out reflectivity or surface precipitation.
     Dry,
     Value(f32),
 }

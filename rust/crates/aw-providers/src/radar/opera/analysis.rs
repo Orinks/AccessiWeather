@@ -532,10 +532,10 @@ fn comparison(scans: &[Composite], radius_km: f64, nearest: Option<&Echo>) -> Op
             position(old), position(now)
         )),
         (None, Some(_)) => Some(format!(
-            "{minutes} minutes earlier, no precipitation was detected in this area."
+            "{minutes} minutes earlier, the map showed no precipitation areas nearby."
         )),
         (Some(_), None) => Some(format!(
-            "{minutes} minutes earlier, there was precipitation in this area that has since gone."
+            "{minutes} minutes earlier, the map showed precipitation nearby."
         )),
         (None, None) => None,
     }

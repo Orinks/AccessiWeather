@@ -194,7 +194,11 @@ fn moving_area_gets_motion_and_arrival_only_from_three_agreeing_scans() {
         arrival.contains("would reach the location in about"),
         "{arrival}"
     );
-    assert_eq!(http.asked.lock().unwrap().len(), 3);
+    let requests = http.asked.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[3..]
+        .iter()
+        .all(|url| url.ends_with("20261229T1830@0@DBZH.h5")));
     assert_eq!(report.capabilities.cadence_minutes, 15);
     assert_eq!(provider::capabilities(Quantity::Dbzh).cadence_minutes, 5);
 
@@ -361,4 +365,31 @@ fn comparison_does_not_invent_a_bearing_at_the_location() {
     let result = analyse(&[newer, older], RADIUS_KM);
     assert_eq!(result.echoes[0].nearest_km, 0.0);
     assert!(!result.notes.join(" ").contains("north"));
+}
+
+#[test]
+fn rate_non_detection_is_not_a_surface_all_clear() {
+    use Sample::{Dry, NoCoverage, Value};
+    let http = Bucket::new(&[("2026-12-29T18:30:00Z", T1830)]);
+    let home = place("Madrid", (40.402, -3.6853));
+    let mut report = scan_at(&http, Clock::Archived(t("2026-12-29T18:36:00Z")), &home).unwrap();
+    assert_eq!(report.coverage, Coverage::Full);
+    assert!(report.echoes.is_empty());
+    assert_eq!(provider::point_note(Dry, Dry), None);
+    assert_eq!(provider::point_note(Dry, NoCoverage), None);
+    assert_eq!(provider::point_note(NoCoverage, Value(11.0)), None);
+    assert_eq!(provider::point_note(Value(0.1), Value(11.0)), None);
+    let text = describe(&report, &home, Units::Metric, false);
+    assert!(
+        text.contains("surface rate map shows no precipitation areas")
+            && !text.contains("possible echo")
+    );
+    for rate in [Dry, Value(0.0), Value(0.06)] {
+        report.notes = vec![provider::point_note(rate, Value(11.0)).unwrap().into()];
+        let text = describe(&report, &home, Units::Metric, false);
+        assert!(text.contains("possible echo") && text.contains("ground level is uncertain"));
+        assert!(
+            !text.contains("No precipitation") && !text.contains("rain") && !text.contains("snow")
+        );
+    }
 }

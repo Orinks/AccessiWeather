@@ -3,7 +3,7 @@ use super::super::shared::{
     freshness, Basis, Capabilities, Failure, RadarProvider, Reach, Report, ScanContext, SourceInfo,
 };
 use super::{
-    analyse, candidate_times, decode, object_url, Composite, Laea, OperaError, Quantity,
+    analyse, candidate_times, decode, object_url, Composite, Laea, OperaError, Quantity, Sample,
     ATTRIBUTION, CADENCE_MINUTES, DOWNLOAD_LIMIT, LICENSE_URL, MAX_AGE_MINUTES, RADIUS_KM,
     S3_BACKUP, S3_PRIMARY,
 };
@@ -103,6 +103,25 @@ pub fn capabilities(quantity: Quantity) -> Capabilities {
     }
 }
 
+// A maximum echo can be aloft or earlier in the scan interval. It cannot
+// supply an instantaneous surface rate, a phase or a motion track.
+fn needs_reflectivity(rate: Sample) -> bool {
+    match rate {
+        Sample::NoCoverage => false,
+        Sample::Dry => true,
+        Sample::Value(v) => v < Quantity::Rate.wet_threshold(),
+    }
+}
+
+pub(super) fn point_note(rate: Sample, dbzh: Sample) -> Option<&'static str> {
+    if !needs_reflectivity(rate)
+        || !matches!(dbzh, Sample::Value(v) if v >= Quantity::Dbzh.wet_threshold())
+    {
+        return None;
+    }
+    Some("Radar shows a possible echo here. Precipitation at ground level is uncertain.")
+}
+
 impl RadarProvider for Opera {
     fn source(&self) -> SourceInfo {
         self.info()
@@ -140,6 +159,22 @@ impl RadarProvider for Opera {
         }
         let found = analyse(&scans, RADIUS_KM);
         let mut notes = found.notes;
+        let rate = scans[0].get(scans[0].at.0, scans[0].at.1);
+        if needs_reflectivity(rate) {
+            // One matching slot only. Keep RATE usable when DBZH is missing.
+            match self.exact(ctx, Quantity::Dbzh, place, scans[0].nominal) {
+                Ok(Some(scan)) => {
+                    if let Some(note) = point_note(rate, scan.get(scan.at.0, scan.at.1)) {
+                        notes.insert(0, note.into());
+                    }
+                }
+                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+                _ => {}
+            }
+        }
+        if ctx.cancelled() {
+            return Err(Failure::Cancelled);
+        }
         if let Some(host) = &self.mirror {
             notes.insert(
                 0,
@@ -210,7 +245,17 @@ impl Opera {
                     continue;
                 }
             };
-            return match decode(&bytes, quantity, place.latitude, place.longitude, RADIUS_KM) {
+            return match decode(
+                &bytes,
+                quantity,
+                place.latitude,
+                place.longitude,
+                if quantity == Quantity::Dbzh {
+                    0.0
+                } else {
+                    RADIUS_KM
+                },
+            ) {
                 // The file must say it is the scan its name promises.
                 Ok(scan) if scan.nominal == at => Ok(Some(scan)),
                 Ok(_) => Err(Failure::Invalid(

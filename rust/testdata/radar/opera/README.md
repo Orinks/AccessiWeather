@@ -37,6 +37,22 @@ At 03:15 RATE showed 2.9 mm/h (row 1146, column 860, 2 km).
 Madrid (40.402, -3.6853) was covered with no detection within 97 km.
 Kyiv (50.4353, 30.5147) had no coverage. All indices are zero-based.
 
+### Matched 03:00 UTC replay
+
+At 44.25013943, -1.45447965 off France, DBZH was 11 dBZ (3221, 1035)
+and RATE was undetect (1610, 517). Both total quality fields read 1.0.
+There were no qualifying RATE areas within 97 km. The broadcast previously
+said “No precipitation detected within 97 kilometers.” It now reports the
+empty surface rate map and a possible echo with uncertain ground conditions.
+Groningen had nearby RATE detections, so it never produced that empty report.
+
+The DBZH maximum covers 02:50:01–03:00:00 UTC. RATE is instantaneous at
+03:00. At Groningen their total quality values were 0.0 and 0.99 respectively.
+These are raw quality indicators, not probabilities. The RATE sentinel was
+undetect (-8888000), distinct from nodata (-9999000), numeric zero and a
+positive value below the app's 0.1 mm/h reporting threshold. Neither product
+establishes surface conditions or the cause of the discrepancy.
+
 | File | SHA-256 |
 | --- | --- |
 | OPERA@20261230T0245@0@RATE.h5 | 8d3c6a25a49ecfda404359adb5de9cc0ebf4b994bbe982f3c9bf03c0d1e22fc5 |
