@@ -2,6 +2,7 @@
 //! See https://www.nssl.noaa.gov/projects/mrms/operational/tables.php
 //! (209/6/0 and 209/6/1). Accept only the observed regular lat/lon, PNG-packed template.
 mod movement;
+pub mod provider;
 use super::{
     bearing, compass, distance, local_time, miles, DateTime, HttpClient, Location, Utc,
     RADIUS_MILES,
@@ -25,9 +26,26 @@ pub struct Area {
     /// Indices in the local 321 by 181 crop. At most 58,101 cells.
     pub footprint: Vec<u16>,
     pub peak_mm_hr: Option<f64>,
+    /// Rate at the location's own grid point, when it is inside this area.
+    pub here_mm_hr: Option<f64>,
     pub rate_incomplete: bool,
+    /// Share of the area's points with radar quality index 0.5 or more.
+    pub quality: Option<f64>,
     pub motion: Option<String>,
+    /// Structured form of `motion`, for the shared radar model.
+    pub track: Option<Track>,
     pub landmark: Option<String>,
+}
+
+/// Echo translation agreed by three consecutive scans.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub toward_deg: f64,
+    pub mph: f64,
+    pub scans: u8,
+    pub span_minutes: i64,
+    /// Pass or arrival and rate-change sentences, if any.
+    pub extra: Option<String>,
 }
 
 impl Area {
@@ -120,10 +138,24 @@ impl History {
                 for area in &nearest {
                     if let Some(old) = prior.iter().find(|old| old.kind == area.kind) {
                         let kind = area.kind.to_lowercase();
-                        text += &format!(
-                            " {minutes} minutes earlier, the closest {kind} indication was {} {}. Now it is {} {}.",
-                            miles(old.distance), compass(old.bearing), miles(area.distance), compass(area.bearing)
-                        );
+                        let kind = kind.trim_end_matches(" indication");
+                        let (before, now) = (miles(old.distance), miles(area.distance));
+                        if old.distance < 0.6 && area.distance < 0.6 {
+                            text += &format!(
+                                " {} was also at or near the location {minutes} minutes earlier.",
+                                area.kind
+                            );
+                        } else if before == now && compass(old.bearing) == compass(area.bearing) {
+                            text += &format!(
+                                " The closest {kind} indication was in about the same place {minutes} minutes earlier, {now} {}.",
+                                compass(area.bearing)
+                            );
+                        } else {
+                            text += &format!(
+                                " {minutes} minutes earlier, the closest {kind} indication was {before} {}. Now it is {now} {}.",
+                                compass(old.bearing), compass(area.bearing)
+                            );
+                        }
                     }
                 }
                 if !text.is_empty() {
@@ -245,7 +277,7 @@ pub fn fetch(
     place: &Location,
     cancel: &AtomicBool,
 ) -> Result<Mosaic, &'static str> {
-    if !aw_core::is_us_location(place)
+    if !super::shared::is_us(place)
         || !(20.0..55.).contains(&place.latitude)
         || !(-130.0..-60.).contains(&place.longitude)
     {
@@ -287,7 +319,15 @@ impl Mosaic {
             return;
         }
         let (x, y) = origin(place);
+        let center = (90 * W + 160) as u16;
         for area in self.areas.iter_mut().filter(|a| a.kind == "Rain") {
+            if area.footprint.contains(&center) {
+                let offset = (y as usize * WIDTH + x as usize) * 2;
+                area.here_mm_hr = rates
+                    .get(offset..offset + 2)
+                    .map(|b| (f64::from(u16::from_be_bytes([b[0], b[1]])) - 30.) / 10.)
+                    .filter(|r| (0.0..=1000.).contains(r));
+            }
             let mut covered = 0;
             area.peak_mm_hr = area
                 .footprint
@@ -313,10 +353,39 @@ impl Mosaic {
     }
 }
 
+impl Mosaic {
+    /// Mark each area with the share of its points where MRMS rates radar
+    /// quality at least 0.5. Only a quality grid from the same scan time.
+    fn apply_quality(&mut self, time: DateTime<Utc>, quality: &[u8], place: &Location) {
+        if self.scanned != time {
+            return;
+        }
+        let (x, y) = origin(place);
+        for area in &mut self.areas {
+            let good = area
+                .footprint
+                .iter()
+                .filter(|&&index| {
+                    let i = x + i32::from(index) % W as i32 - 160;
+                    let j = y + i32::from(index) / W as i32 - 90;
+                    (0..WIDTH as i32).contains(&i)
+                        && (0..HEIGHT as i32).contains(&j)
+                        && quality
+                            .get(j as usize * WIDTH + i as usize)
+                            .is_some_and(|&q| q >= 35)
+                })
+                .count();
+            area.quality = Some(good as f64 / area.footprint.len().max(1) as f64);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Product {
     Flag,
     Rate,
+    /// MRMS RadarQualityIndex (209/8/0), 0 to 1 in steps of 0.1.
+    Quality,
 }
 fn section<'a>(buf: &mut &'a [u8], id: u8) -> Option<&'a [u8]> {
     let size = u32::from_be_bytes(buf.get(..4)?.try_into().ok()?) as usize;
@@ -339,14 +408,20 @@ fn unpack(buf: &[u8], expected: Product) -> Option<(DateTime<Utc>, Vec<u8>)> {
     let bitmap = section(&mut rest, 6)?;
     let image = section(&mut rest, 7)?;
     let (code, layout, depth, stride) = match expected {
+        Product::Quality => (
+            [8, 0],
+            [0, 41, 0xc1, 0xf0, 0, 0, 0, 0, 0, 1, 8],
+            png::BitDepth::Eight,
+            1,
+        ),
         Product::Flag => (
-            0,
+            [6, 0],
             [0, 41, 0xc0, 0x40, 0, 0, 0, 0, 0, 0, 8],
             png::BitDepth::Eight,
             1,
         ),
         Product::Rate => (
-            1,
+            [6, 1],
             [0, 41, 0xc1, 0xf0, 0, 0, 0, 0, 0, 1, 16],
             png::BitDepth::Sixteen,
             2,
@@ -368,7 +443,7 @@ fn unpack(buf: &[u8], expected: Product) -> Option<(DateTime<Utc>, Vec<u8>)> {
         || number(63)? != 10_000
         || number(67)? != 10_000
         || grid[71] != 0
-        || product.get(7..11)? != [0, 0, 6, code]
+        || product.get(7..11)? != [0, 0, code[0], code[1]]
         || product.get(18..22)? != [0; 4]
         || bitmap.get(5) != Some(&255)
         || packing.len() != 21
@@ -433,6 +508,14 @@ pub fn decode(bytes: &[u8], place: &Location, now: DateTime<Utc>) -> Result<Mosa
     {
         return Err("NOAA precipitation scan is stale or the clock is incorrect.");
     }
+    decode_pixels(scanned, &pixels, place)
+}
+
+fn decode_pixels(
+    scanned: DateTime<Utc>,
+    pixels: &[u8],
+    place: &Location,
+) -> Result<Mosaic, &'static str> {
     // Crop before grouping. Even at 55 degrees north 60 miles is <1.6 degrees.
     let (x, y) = origin(place);
     regions(scanned, |dx, dy| {
@@ -591,6 +674,58 @@ mod tests {
         assert_eq!(calls.len(), 3);
         for (url, stamp) in calls.iter().zip(["181800", "184000", "184400"]) {
             assert_eq!(*url,format!("https://mrms.ncep.noaa.gov/2D/PrecipFlag/MRMS_PrecipFlag_00.00_20261128-{stamp}.grib2.gz"));
+        }
+    }
+
+    /// Survey archived scans for areas the tracker can follow. Run with
+    /// AW_SURVEY_DIR holding three PrecipFlag files 4 minutes apart:
+    /// cargo test -p aw-providers survey_motion -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn survey_motion() {
+        let Some(dir) = std::env::var_os("AW_SURVEY_DIR") else {
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.to_string_lossy().contains("PrecipFlag"))
+            .collect();
+        files.sort();
+        let grids: Vec<_> = files
+            .iter()
+            .map(|f| field(&std::fs::read(f).unwrap(), Product::Flag).unwrap())
+            .collect();
+        let step = std::env::var("AW_SURVEY_STEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1.0);
+        let mut lat = 25.0;
+        while lat < 49.0 {
+            let mut lon = -124.0;
+            while lon < -67.0 {
+                let place = Location::new("Survey", lat, lon).with_country("US");
+                let mut history = History::default();
+                let mut last = None;
+                for (time, pixels) in &grids {
+                    if let Ok(mut grid) = decode_pixels(*time, pixels, &place) {
+                        history.track(&mut grid, &place);
+                        last = Some(grid);
+                    }
+                }
+                if let Some(grid) = last {
+                    for a in grid.areas.iter().filter(|a| a.track.is_some()) {
+                        let t = a.track.as_ref().unwrap();
+                        println!(
+                            "MOTION {lat:.2},{lon:.2} {} nearest {:.1} mi bearing {:.0} points {} toward {:.0} deg {:.1} mph | {}",
+                            a.kind, a.distance, a.bearing, a.points, t.toward_deg, t.mph,
+                            a.motion.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+                lon += step;
+            }
+            lat += step;
         }
     }
 

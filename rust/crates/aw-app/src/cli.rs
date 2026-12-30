@@ -70,6 +70,12 @@ pub struct Args {
     #[arg(short, long)]
     pub verbose: bool,
 
+    /// Replay NOAA's archived radar scan at this UTC time (for example
+    /// 2026-11-28T18:44:00Z) in Local Radar and Local Broadcast. Labelled
+    /// archived, never live. Works with --offline.
+    #[arg(long, value_name = "UTC_TIME")]
+    pub radar_archive: Option<chrono::DateTime<chrono::Utc>>,
+
     /// Windows toast activation token (accessiweather-toast:...).
     #[arg(hide = true)]
     pub activation_tokens: Vec<String>,

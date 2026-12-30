@@ -34,6 +34,7 @@ pub(crate) const ID_DEBUG_DIAGNOSTICS: Id = ID_HIGHEST + 21;
 pub(crate) const ID_REPORT_ISSUE: Id = ID_HIGHEST + 22;
 pub(crate) const ID_SCHEDULED_READINGS: Id = ID_HIGHEST + 23;
 const ID_RADAR: Id = ID_HIGHEST + 26;
+const ID_DEBUG_SIMULATE_ALERT_LATER: Id = ID_HIGHEST + 27;
 const ID_BROADCAST: Id = ID_HIGHEST + 25;
 pub(crate) const ID_LOCAL_READINGS: Id = ID_HIGHEST + 24;
 
@@ -174,6 +175,11 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
                 "Test: &Simulate Alert Change (poll cycle)",
                 "Inject a mock alert into the next event check cycle to test the full polling path",
             )
+            .append_item(
+                ID_DEBUG_SIMULATE_ALERT_LATER,
+                "Test: Simulate Alert Change in &20 seconds",
+                "Inject the same mock alert after 20 seconds, so it can arrive while a dialog is open",
+            )
             .append_separator()
             .append_item(
                 ID_DEBUG_DIAGNOSTICS,
@@ -235,6 +241,7 @@ pub(crate) fn on_menu(id: Id) {
         ID_DEBUG_DISCUSSION => commands::on_test_discussion_notification(),
         ID_DEBUG_ALERT => commands::on_test_alert_notification(),
         ID_DEBUG_SIMULATE_ALERT => commands::on_debug_simulate_alert(),
+        ID_DEBUG_SIMULATE_ALERT_LATER => super::debug_menu::on_debug_simulate_alert_later(),
         ID_DEBUG_DIAGNOSTICS => commands::on_test_notifications(),
         ID_REPORT_ISSUE => commands::on_report_issue(),
         ID_ABOUT => commands::on_about(),

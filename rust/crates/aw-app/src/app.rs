@@ -78,6 +78,17 @@ pub(crate) struct State {
     pub debug: bool,
     /// `app.ai_explanation_cache`, emptied by the explanation's Regenerate.
     pub ai_explanation_cache: Arc<aw_ai::ExplanationCache>,
+    pub radar: RadarAccess,
+}
+
+/// How Local Radar and Local Broadcast reach radar data.
+#[derive(Clone)]
+pub(crate) struct RadarAccess {
+    /// `None` in sample runs without an archive replay: sample radar only.
+    pub http: Option<Arc<dyn HttpClient>>,
+    pub clock: aw_providers::radar::shared::Clock,
+    /// One bounded download cache for both views and every place.
+    pub cache: Arc<aw_providers::radar::shared::ScanCache>,
 }
 
 pub(crate) type Shared = Rc<RefCell<State>>;
@@ -215,6 +226,19 @@ pub fn run(args: Args) -> Result<(), AppError> {
     let products = Arc::new(ForecastProductService::new(http.clone()));
     crate::radio::init(&paths.config_dir, http.clone());
 
+    let radar = RadarAccess {
+        http: match (offline, args.radar_archive) {
+            (false, _) => Some(http.clone()),
+            (true, Some(_)) => Some(Arc::new(ReqwestClient::new()?) as Arc<dyn HttpClient>),
+            (true, None) => None,
+        },
+        clock: args
+            .radar_archive
+            .map_or(aw_providers::radar::shared::Clock::Live, |at| {
+                aw_providers::radar::shared::Clock::Archived(at)
+            }),
+        cache: Arc::default(),
+    };
     let state: Shared = Rc::new(RefCell::new(State {
         paths,
         config,
@@ -228,6 +252,7 @@ pub fn run(args: Args) -> Result<(), AppError> {
         offline,
         debug: args.debug,
         ai_explanation_cache: Arc::default(),
+        radar,
     }));
     APP_STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
 
@@ -331,7 +356,9 @@ pub(crate) fn update_zone_metadata(
     location_name: &str,
     fields: &ZoneFields,
 ) -> bool {
-    if fields.is_empty() {
+    // Sample data is recorded for New York and London. Its zones and time
+    // zone don't belong to the location the sample is shown for.
+    if fields.is_empty() || st.offline {
         return false;
     }
     let Some(location) = st

@@ -7,6 +7,13 @@
 mod places;
 pub use places::add_landmarks;
 pub mod precipitation;
+pub mod shared;
+
+/// Every precipitation radar source, in preference order. `shared::select`
+/// picks the first that covers a place. Add new providers here.
+pub fn providers() -> Vec<Box<dyn shared::RadarProvider>> {
+    vec![Box::new(precipitation::provider::Mrms)]
+}
 use aw_core::model::Location;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -88,7 +95,7 @@ pub fn local_scan(
     now: DateTime<Utc>,
     cancel: &AtomicBool,
 ) -> Result<Option<Scan>, HttpError> {
-    if !location.valid_coordinates() || !aw_core::is_us_location(location) {
+    if !location.valid_coordinates() || !shared::is_us(location) {
         return Ok(None);
     }
     let request = HttpRequest::new(STORM_ATTRIBUTES_URL)
