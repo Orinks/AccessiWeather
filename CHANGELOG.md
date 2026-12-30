@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - Local Radar and Local Broadcast now describe radar the same way and compare each NOAA scan with earlier ones automatically.
 - Radar now gives the rain rate at your location, flags areas where NOAA rates radar quality low, and falls back to NOAA's open data mirror.
 - Closing Local Radar or stopping Local Broadcast now cancels a radar download mid-file instead of letting it finish.
+- Local Radar and Local Broadcast now cover most of Europe with EUMETNET OPERA radar, with distance, direction, nearby towns, estimated rate and movement when scans agree.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.
 - In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
