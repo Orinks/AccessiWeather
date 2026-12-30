@@ -13,6 +13,7 @@ pub mod openmeteo;
 pub mod pirateweather;
 pub mod products;
 pub mod radar;
+pub mod nexrad_level2;
 pub mod regional;
 pub mod surf_conditions;
 
