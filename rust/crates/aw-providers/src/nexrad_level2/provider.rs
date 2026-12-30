@@ -290,14 +290,11 @@ impl Level2 {
     }
 }
 
-/// A volume starting this soon after the replay time still counts as the
-/// scan of that moment; its own time is always told.
-const ARCHIVE_SLACK_SECONDS: i64 = 120;
-
-/// The archived volume that started last before `at` plus the slack, so a
-/// replay at an MRMS time pairs with a volume a few seconds later.
+/// The newest archived volume whose first Doppler cut was finished by `at`.
+/// A replay never looks past its own clock: a volume that started before
+/// `at` but was still scanning then is passed over for the one before it.
 fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<Vec<u8>>, Failure> {
-    let mut best: Option<(NaiveDateTime, String)> = None;
+    let mut starts: Vec<(NaiveDateTime, String)> = Vec::new();
     for day in [at, at - Duration::days(1)] {
         let prefix = format!(
             "{}/{icao}/{icao}{}_",
@@ -317,22 +314,37 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
             let Ok(t) = NaiveDateTime::parse_from_str(stamp, "%Y%m%d_%H%M%S") else {
                 continue;
             };
-            if t.and_utc() <= at + Duration::seconds(ARCHIVE_SLACK_SECONDS)
-                && best.as_ref().is_none_or(|b| t > b.0)
-            {
-                best = Some((t, key));
+            if t.and_utc() <= at {
+                starts.push((t, key));
             }
         }
-        if best.is_some() {
+        if !starts.is_empty() {
             break;
         }
     }
-    let (_, key) = best.ok_or_else(|| {
-        Failure::Unavailable(format!(
+    starts.sort_by_key(|s| std::cmp::Reverse(s.0));
+    if starts.is_empty() {
+        return Err(Failure::Unavailable(format!(
             "No archived volume from radar {icao} before that time."
-        ))
-    })?;
-    let url = format!("{ARCHIVE}/{key}");
+        )));
+    }
+    for (_, key) in starts.iter().take(2) {
+        let bytes = prefix(ctx, &format!("{ARCHIVE}/{key}"))?;
+        let finished = decode(&bytes, &limits())
+            .ok()
+            .and_then(|v| lowest_velocity_sweep(&v).and_then(|s| s.end()))
+            .is_some_and(|end| end <= at);
+        if finished {
+            return Ok(bytes);
+        }
+    }
+    Err(Failure::Unavailable(format!(
+        "No archived Doppler scan from radar {icao} finished by that time."
+    )))
+}
+
+/// The start of an archived volume, where its lowest sweeps are.
+fn prefix(ctx: &ScanContext<'_>, url: &str) -> Result<Arc<Vec<u8>>, Failure> {
     for len in ARCHIVE_PREFIXES {
         if ctx.cancelled() {
             return Err(Failure::Cancelled);
@@ -341,7 +353,7 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
             .cache
             .get_or_fetch(&format!("{url}#bytes=0-{len}"), true, || {
                 ctx.http
-                    .get_binary_prefix(&url, len)
+                    .get_binary_prefix(url, len)
                     .map_err(download_failed)
             })?;
         let done = decode(&bytes, &limits()).is_ok_and(|v| v.has_complete_velocity_sweep());
@@ -350,7 +362,7 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
         }
     }
     Err(Failure::Unavailable(format!(
-        "The archived volume from radar {icao} had no complete Doppler scan in its first {} MB.",
+        "The archived volume had no complete Doppler scan in its first {} MB.",
         ARCHIVE_PREFIXES[1] / (1024 * 1024)
     )))
 }
@@ -375,6 +387,14 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
     };
     let echo = nearest_echo(volume, &here);
     let mut notes = Vec::new();
+    if let Clock::Archived(at) = clock {
+        let minutes = (at - scanned).num_minutes();
+        notes.push(match minutes {
+            0 => "This Doppler scan ended less than a minute before the replay time.".into(),
+            1 => "This Doppler scan ended 1 minute before the replay time.".into(),
+            n => format!("This Doppler scan ended {n} minutes before the replay time."),
+        });
+    }
     let mut echoes = Vec::new();
     if let Some(mut e) = echo {
         // Velocity where the echo is: at the place, or at its nearest edge.
@@ -690,6 +710,10 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("not at the ground"), "{text}");
+        assert!(
+            text.contains("ended 1 minute before the replay time"),
+            "{text}"
+        );
         // The later 00:09 volume was not used, and only one 3 MB prefix was read.
         let log = http.log.lock().unwrap().clone();
         assert!(
@@ -711,23 +735,37 @@ mod tests {
     }
 
     #[test]
-    fn archived_replay_pairs_with_a_volume_starting_seconds_later() {
+    fn archived_replay_never_uses_a_scan_from_after_its_clock() {
         let http = archived_fake();
         let cache = ScanCache::default();
         let cancel = AtomicBool::new(false);
-        // Three seconds before the 00:03:03 volume, as with an MRMS time.
-        let at: DateTime<Utc> = "2024-05-08T00:03:00Z".parse().unwrap();
+        let jackson = place("Battle Creek", BATTLE_CREEK_MI);
+        // Three seconds before the 00:03:03 volume: nothing earlier is served.
+        let before: DateTime<Utc> = "2024-05-08T00:03:00Z".parse().unwrap();
         let ctx = ScanContext {
             http: &http,
-            clock: Clock::Archived(at),
+            clock: Clock::Archived(before),
             cancel: &cancel,
             cache: &cache,
         };
-        let report = Level2::default()
-            .scan(&ctx, &place("Battle Creek", BATTLE_CREEK_MI))
-            .unwrap();
-        // The scan's own time is what gets told.
-        assert_eq!(report.scanned.format("%H:%M:%S").to_string(), "00:03:44");
+        assert!(Level2::default().scan(&ctx, &jackson).is_err());
+        // Mid-scan: the volume has started but its Doppler cut ends 00:03:44.
+        let during: DateTime<Utc> = "2024-05-08T00:03:30Z".parse().unwrap();
+        let ctx = ScanContext {
+            http: &http,
+            clock: Clock::Archived(during),
+            cancel: &cancel,
+            cache: &cache,
+        };
+        assert!(Level2::default().scan(&ctx, &jackson).is_err());
+        let after: DateTime<Utc> = "2024-05-08T00:03:45Z".parse().unwrap();
+        let ctx = ScanContext {
+            http: &http,
+            clock: Clock::Archived(after),
+            cancel: &cancel,
+            cache: &cache,
+        };
+        assert!(Level2::default().scan(&ctx, &jackson).is_ok());
     }
 
     #[test]
