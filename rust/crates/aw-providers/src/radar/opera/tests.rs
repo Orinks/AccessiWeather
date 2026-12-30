@@ -260,6 +260,10 @@ fn no_radar_coverage_is_never_told_as_dry() {
     kyiv.timezone = Some("Europe/Kyiv".into());
     let report = scan_at(&http, Clock::Archived(t("2026-12-29T18:36:00Z")), &kyiv).unwrap();
     assert_eq!(report.coverage, Coverage::None);
+    assert_eq!(
+        http.asked.lock().unwrap().as_slice(),
+        &[object_url(S3_PRIMARY, Quantity::Rate, report.scanned)]
+    );
     let text = describe(&report, &kyiv, Units::Metric, false);
     assert!(text.contains("No radar coverage here"), "{text}");
     assert!(!text.contains("No precipitation"), "{text}");

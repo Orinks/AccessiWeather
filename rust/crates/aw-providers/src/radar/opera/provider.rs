@@ -144,8 +144,15 @@ impl RadarProvider for Opera {
         let newest = self.newest(ctx, quantity, place, now)?;
         let caps = capabilities(quantity);
         let fresh = freshness(newest.nominal, ctx.clock, &caps)?;
+        // A wholly uncovered window cannot produce a comparison or motion.
+        // Keep history at coverage edges, even if the place itself is missing.
+        let priors = if newest.cells.iter().all(|s| *s == Sample::NoCoverage) {
+            &[][..]
+        } else {
+            &PRIORS[..]
+        };
         let mut scans = vec![newest];
-        for minutes in PRIORS {
+        for &minutes in priors {
             let at = scans[0].nominal - Duration::minutes(minutes);
             match self.exact(ctx, quantity, place, at) {
                 Ok(Some(scan)) => scans.push(scan),
