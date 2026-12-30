@@ -505,15 +505,22 @@ pub(super) fn show() {
         return;
     };
     let st = state.borrow();
-    let Some(place) = st.config.current_location.clone().filter(|p| {
-        p.valid_coordinates()
-            && covered(p)
-            && !main_window::window_state(|s| s.all_locations_active)
-    }) else {
+    let current = st.config.current_location.clone().filter(|p| {
+        p.valid_coordinates() && !main_window::window_state(|s| s.all_locations_active)
+    });
+    let refusal = match &current {
+        None => Some("Select one location to explore local radar.".to_owned()),
+        Some(p) if !covered(p) => Some(format!(
+            "Local Radar has no radar source covering {}.",
+            p.name
+        )),
+        Some(_) => None,
+    };
+    let (Some(place), None) = (current, refusal.as_ref()) else {
         drop(st);
         main_window::message_box(
             &w.frame,
-            "Select one location with radar coverage to explore local radar.",
+            refusal.as_deref().unwrap_or_default(),
             "Local Radar",
             MessageDialogStyle::OK,
         );
