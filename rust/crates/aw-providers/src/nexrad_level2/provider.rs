@@ -38,6 +38,8 @@ const COVERED_KM: f64 = 150.0;
 /// Echoes are listed out to this distance from the place.
 pub const ECHO_RADIUS_KM: f64 = 25.0;
 pub const ECHO_DBZ: f32 = 15.0;
+/// At least this share of the strong gates must look like weather.
+const MIN_QUALITY: f64 = 0.5;
 /// Above this the lowest beam overshoots shallow precipitation.
 const OVERSHOOT_M: f64 = 3000.0;
 
@@ -410,6 +412,12 @@ pub fn build_report(volume: &Volume, place: &Location, clock: Clock) -> Result<R
         };
         e.radial = Some(radial_motion(&at, e.nearest_km <= WINDOW_KM));
         echoes.push(e);
+        notes.push(format!(
+            "The Doppler layer counts every echo within {} as one area, and its strongest return is the highest anywhere in it.",
+            crate::radar::shared::Units::for_place(place)
+                .distance(ECHO_RADIUS_KM)
+                .trim_start_matches("about ")
+        ));
     } else if !matches!(here.reading, Reading::NoEchoes) {
         // Weak or non-precipitation echoes still carry velocity.
         notes.push(here.summary(&crate::radar::local_time(scanned, place, true), clock.now()));
@@ -504,8 +512,12 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
     let mut nearest: Option<(f64, f64)> = None;
     let (mut farthest, mut points, mut max_dbz) = (0.0_f64, 0usize, f32::NEG_INFINITY);
     let dual = DualPol::for_sweep(volume, sweep);
+    // Reflectivity from the same-angle surveillance cut when there is one:
+    // it is the cut NWS reflectivity products use, more sensitive and free
+    // of range folding. The Doppler cut's own reflectivity otherwise.
+    let refl_sweep = dual.as_ref().map_or(sweep, DualPol::sweep);
     let mut rejected = 0usize;
-    for radial in &sweep.radials {
+    for radial in &refl_sweep.radials {
         let az = f64::from(radial.azimuth_deg);
         if angle_between(az, azp) > half {
             continue;
@@ -548,9 +560,10 @@ fn nearest_echo(volume: &Volume, here: &VelocityReport) -> Option<Echo> {
         }
     }
     // A handful of gates is clutter or a speck, not an area.
-    let (nearest_km, bearing_deg) = nearest.filter(|_| points >= 8)?;
     // Share of strong-enough gates that passed the dual-pol weather check.
-    let quality = points as f64 / (points + rejected) as f64;
+    let quality = points as f64 / (points + rejected).max(1) as f64;
+    // A few scattered passes among mostly clutter or birds are not rain.
+    let (nearest_km, bearing_deg) = nearest.filter(|_| points >= 8 && quality >= MIN_QUALITY)?;
     Some(Echo {
         kind: PrecipKind::Precipitation,
         nearest_km,
@@ -702,7 +715,7 @@ mod tests {
         );
         assert!(text.contains("not total wind"), "{text}");
         assert!(
-            text.contains("Precipitation at or near the location, strongest return 58 dBZ"),
+            text.contains("Precipitation at or near the location, strongest return 60 dBZ"),
             "{text}"
         );
         assert!(

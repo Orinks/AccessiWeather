@@ -115,6 +115,7 @@ pub struct VelocityReport {
 /// Correlation coefficient from the surveillance cut at the same angle as a
 /// Doppler cut. Split-cut VCPs carry dual-polarization moments only there.
 pub struct DualPol<'a> {
+    source: &'a Sweep,
     slots: Vec<Option<&'a Radial>>,
 }
 
@@ -143,7 +144,12 @@ impl<'a> DualPol<'a> {
                 slots[(i + 1) % 720] = Some(r);
             }
         }
-        Some(Self { slots })
+        Some(Self { source, slots })
+    }
+
+    /// The sweep the dual-polarization moments come from.
+    pub fn sweep(&self) -> &'a Sweep {
+        self.source
     }
 
     pub fn cc(&self, azimuth_deg: f32, range_m: f32) -> Option<f32> {
