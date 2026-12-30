@@ -814,8 +814,10 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
         if let Some(echo) = report.echoes.first() {
             s += &echo.point_label(units);
             s += ".";
+        } else if report.coverage != Coverage::Full {
+            s += "Radar coverage is incomplete, so precipitation here is unknown.";
         } else {
-            s += "No precipitation detected here.";
+            s += "No precipitation detected here. Radar information about nearby precipitation and its movement is unavailable.";
         }
         return s;
     }
@@ -987,6 +989,10 @@ mod tests {
             false,
         );
         assert!(part.contains("covered part") && part.contains("may be missed"));
+        let mut point = report(Coverage::Partial { covered: None }, vec![]);
+        point.radius_km = 0.;
+        let uncertain = describe(&point, &place, Units::Metric, false);
+        assert!(uncertain.contains("unknown") && !uncertain.contains("No precipitation"));
         let full = describe(
             &report(Coverage::Full, vec![]),
             &place,

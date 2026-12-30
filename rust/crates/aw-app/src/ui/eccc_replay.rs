@@ -89,6 +89,17 @@ fn canadian_point_replay() {
             !radar.contains("heaviest") && !radar.contains("within"),
             "{radar}"
         );
+        assert_eq!(
+            radar.contains(
+                "Radar information about nearby precipitation and its movement is unavailable."
+            ),
+            name == "Toronto",
+            "{name}: {radar}"
+        );
+        assert_eq!(
+            radar.contains("No precipitation detected here"),
+            name == "Toronto"
+        );
         let report = Report {
             forecast: format!("{name}. Archived radar replay."),
             radar: Some(radar),
