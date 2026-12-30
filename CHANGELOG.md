@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 - Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, explore rain and snow near named communities, check estimated rainfall rates and possible movement and timing. Radar descriptions keep full community names such as Traverse City.
 - Local Radar and Local Broadcast now describe radar the same way and compare each NOAA scan with earlier ones automatically.
 - Radar now gives the rain rate at your location, flags areas where NOAA rates radar quality low, and falls back to NOAA's open data mirror.
-- Local Radar and Local Broadcast now cover most of Europe with EUMETNET OPERA radar, including distance, direction, estimated rate and movement when scans agree.
+- Local Radar and Local Broadcast now cover most of Europe with EUMETNET OPERA radar, with distance, direction, nearby towns, estimated rate and movement when scans agree.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.
 - In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
