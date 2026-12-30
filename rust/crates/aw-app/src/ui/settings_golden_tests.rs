@@ -34,6 +34,7 @@ const RUST_ONLY_SETTINGS: &[&str] = &[
     "pressure_change_alert_threshold_mb",
     "pressure_change_alert_hours",
     "show_local_official_readings",
+    "show_personal_weather_stations",
     "notify_spc_mcd",
     "notify_wpc_mpd",
     "notify_spc_outlook_upgrade",
@@ -44,6 +45,7 @@ fn rust_only_default(key: &str) -> Option<Value> {
     match key {
         "alert_notifications_all_locations" => Some(Value::Bool(false)),
         "show_local_official_readings" => Some(Value::Bool(true)),
+        "show_personal_weather_stations" => Some(Value::Bool(false)),
         "location_search_country" => Some(Value::String(String::new())),
         "air_quality_index" => Some(Value::String("auto".into())),
         "openaq_api_key" => Some(Value::String(String::new())),
