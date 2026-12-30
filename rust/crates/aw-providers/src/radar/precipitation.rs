@@ -138,6 +138,7 @@ impl History {
                 for area in &nearest {
                     if let Some(old) = prior.iter().find(|old| old.kind == area.kind) {
                         let kind = area.kind.to_lowercase();
+                        let kind = kind.trim_end_matches(" indication");
                         let (before, now) = (miles(old.distance), miles(area.distance));
                         if old.distance < 0.6 && area.distance < 0.6 {
                             text += &format!(
@@ -276,7 +277,7 @@ pub fn fetch(
     place: &Location,
     cancel: &AtomicBool,
 ) -> Result<Mosaic, &'static str> {
-    if !aw_core::is_us_location(place)
+    if !super::shared::is_us(place)
         || !(20.0..55.).contains(&place.latitude)
         || !(-130.0..-60.).contains(&place.longitude)
     {
@@ -673,6 +674,58 @@ mod tests {
         assert_eq!(calls.len(), 3);
         for (url, stamp) in calls.iter().zip(["181800", "184000", "184400"]) {
             assert_eq!(*url,format!("https://mrms.ncep.noaa.gov/2D/PrecipFlag/MRMS_PrecipFlag_00.00_20261128-{stamp}.grib2.gz"));
+        }
+    }
+
+    /// Survey archived scans for areas the tracker can follow. Run with
+    /// AW_SURVEY_DIR holding three PrecipFlag files 4 minutes apart:
+    /// cargo test -p aw-providers survey_motion -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn survey_motion() {
+        let Some(dir) = std::env::var_os("AW_SURVEY_DIR") else {
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.to_string_lossy().contains("PrecipFlag"))
+            .collect();
+        files.sort();
+        let grids: Vec<_> = files
+            .iter()
+            .map(|f| field(&std::fs::read(f).unwrap(), Product::Flag).unwrap())
+            .collect();
+        let step = std::env::var("AW_SURVEY_STEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1.0);
+        let mut lat = 25.0;
+        while lat < 49.0 {
+            let mut lon = -124.0;
+            while lon < -67.0 {
+                let place = Location::new("Survey", lat, lon).with_country("US");
+                let mut history = History::default();
+                let mut last = None;
+                for (time, pixels) in &grids {
+                    if let Ok(mut grid) = decode_pixels(*time, pixels, &place) {
+                        history.track(&mut grid, &place);
+                        last = Some(grid);
+                    }
+                }
+                if let Some(grid) = last {
+                    for a in grid.areas.iter().filter(|a| a.track.is_some()) {
+                        let t = a.track.as_ref().unwrap();
+                        println!(
+                            "MOTION {lat:.2},{lon:.2} {} nearest {:.1} mi bearing {:.0} points {} toward {:.0} deg {:.1} mph | {}",
+                            a.kind, a.distance, a.bearing, a.points, t.toward_deg, t.mph,
+                            a.motion.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+                lon += step;
+            }
+            lat += step;
         }
     }
 

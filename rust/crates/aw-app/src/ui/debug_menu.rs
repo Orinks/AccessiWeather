@@ -111,6 +111,33 @@ pub(crate) fn on_debug_simulate_alert() {
     on_notification_event_data_received(debug::simulated_poll_data(location));
 }
 
+thread_local! {
+    static LATER: std::cell::RefCell<Option<Timer<Frame>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Help > Debug > Test: Simulate Alert Change in 20 seconds: the same mock
+/// warning, delivered by a one-shot timer so it can arrive while a modal
+/// dialog such as Local Broadcast is open.
+pub(crate) fn on_debug_simulate_alert_later() {
+    let Some(frame) = main_frame() else { return };
+    LATER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let timer = slot.get_or_insert_with(|| {
+            let timer = Timer::new(&frame);
+            timer.on_tick(|_| {
+                tracing::info!("Debug: delivering the delayed simulated alert");
+                on_debug_simulate_alert();
+            });
+            timer
+        });
+        if timer.is_running() {
+            timer.stop();
+        }
+        timer.start(20_000, true);
+    });
+    tracing::info!("Debug: simulated alert scheduled in 20 seconds");
+}
+
 /// `_on_notification_event_data_received`: hands a lightweight poll result
 /// (alerts plus their lifecycle diff) to the alert notification pipeline.
 pub(crate) fn on_notification_event_data_received(data: WeatherData) {
