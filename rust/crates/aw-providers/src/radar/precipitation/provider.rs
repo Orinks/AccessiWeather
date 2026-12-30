@@ -22,12 +22,14 @@ const PRIORS: [i64; 3] = [30, 8, 4];
 enum Kind {
     Flag,
     Rate,
+    Quality,
 }
 impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::Flag => "PrecipFlag",
             Kind::Rate => "PrecipRate",
+            Kind::Quality => "RadarQualityIndex",
         }
     }
 }
@@ -41,7 +43,11 @@ fn live_url(kind: Kind, at: DateTime<Utc>) -> String {
 }
 
 pub fn archive_url(rate: bool, at: DateTime<Utc>) -> String {
-    let k = if rate { Kind::Rate } else { Kind::Flag }.name();
+    archive(if rate { Kind::Rate } else { Kind::Flag }, at)
+}
+
+fn archive(kind: Kind, at: DateTime<Utc>) -> String {
+    let k = kind.name();
     format!(
         "{ARCHIVE}/CONUS/{k}_00.00/{}/MRMS_{k}_00.00_{}.grib2.gz",
         at.format("%Y%m%d"),
@@ -114,6 +120,11 @@ impl RadarProvider for Mrms {
                 mosaic.apply_rates(time, &rates, place);
             }
         }
+        if !mosaic.areas.is_empty() {
+            if let Some((time, quality)) = exact(ctx, Kind::Quality, scanned) {
+                mosaic.apply_quality(time, &quality, place);
+            }
+        }
         let mut history = priors(ctx, place, scanned);
         if ctx.cancelled() {
             return Err(Failure::Cancelled);
@@ -180,8 +191,10 @@ fn echo(a: &Area) -> Echo {
         points: a.points,
         footprint: a.footprint.iter().map(|&i| u32::from(i)).collect(),
         landmark: a.landmark.clone(),
+        quality: a.quality,
         rate: a.peak_mm_hr.map(|peak| Rate {
             peak,
+            here: a.here_mm_hr,
             measure: RateMeasure::Rainfall,
             complete: !a.rate_incomplete,
         }),
@@ -204,6 +217,7 @@ fn unpack(bytes: &[u8], kind: Kind) -> Option<(DateTime<Utc>, Vec<u8>)> {
         match kind {
             Kind::Flag => Product::Flag,
             Kind::Rate => Product::Rate,
+            Kind::Quality => Product::Quality,
         },
     )
 }
@@ -212,11 +226,8 @@ fn unpack(bytes: &[u8], kind: Kind) -> Option<(DateTime<Utc>, Vec<u8>)> {
 /// against the timestamp inside the file.
 fn exact(ctx: &ScanContext<'_>, kind: Kind, at: DateTime<Utc>) -> Option<(DateTime<Utc>, Vec<u8>)> {
     let urls = match ctx.clock {
-        Clock::Live => vec![
-            live_url(kind, at),
-            archive_url(matches!(kind, Kind::Rate), at),
-        ],
-        Clock::Archived(_) => vec![archive_url(matches!(kind, Kind::Rate), at)],
+        Clock::Live => vec![live_url(kind, at), archive(kind, at)],
+        Clock::Archived(_) => vec![archive(kind, at)],
     };
     for url in urls {
         if ctx.cancelled() {

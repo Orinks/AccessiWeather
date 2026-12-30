@@ -132,6 +132,7 @@ fn sample() -> Snapshot {
         footprint: vec![],
         landmark: None,
         rate: None,
+        quality: None,
         intensity: None,
         max_dbz: None,
         motion: None,
@@ -140,6 +141,7 @@ fn sample() -> Snapshot {
     let mut rain = echo(PrecipKind::Rain, 7. * shared::KM_PER_MILE, 315., 19., 16);
     rain.rate = Some(shared::Rate {
         peak: 3.2,
+        here: None,
         measure: shared::RateMeasure::Rainfall,
         complete: true,
     });
@@ -647,6 +649,7 @@ mod tests {
             points: 1,
             rate: rate.map(|peak| shared::Rate {
                 peak,
+                here: None,
                 measure: shared::RateMeasure::Rainfall,
                 complete: true,
             }),
