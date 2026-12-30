@@ -79,9 +79,30 @@ jobs:
           # The CHANGELOG gate compares against the base branch. Quoted: a bare 0
           # is falsy in expressions, so `&& 0 || 1` always picked 1.
           fetch-depth: ${{ matrix.os == 'ubuntu-latest' && '0' || '1' }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Exclude build directories from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction Stop
+            Write-Host "Defender exclusions added for the workspace, cargo and rustup."
+          } catch {
+            Write-Host "Could not add Defender exclusions ($_); building without them."
+          }
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup show
+          active="$(rustup show active-toolchain | awk '{print $1}' | tr -d '\r')"
+          rustup default "$active"
+          # Swatinem/rust-cache hashes every installed rustup toolchain, so
+          # remove other preinstalled channels (e.g. runner stable) that would
+          # change the cache key when the runner image updates.
+          for tc in $(rustup toolchain list --quiet | tr -d '\r'); do
+            if [ "$tc" != "$active" ]; then
+              rustup toolchain uninstall "$tc"
+            fi
+          done
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -105,6 +126,12 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
+      # One build of every target, tests and the app binary together, so the
+      # test run, clippy --no-deps, xtask and the self-check below reuse it. A
+      # separate `cargo run` resolved features differently (dev-dependencies
+      # turn on aw-core/golden) and recompiled every workspace crate.
+      - name: Build
+        run: cargo build --workspace --all-targets
       - name: Check CHANGELOG entry
         # Skipped when a PR carries the `skip-changelog` label.
         if: runner.os == 'Linux' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
@@ -123,15 +150,12 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-
+      # Run Clippy after Build with --no-deps so dependencies (including
+      # wxdragon-sys and prism-sys) are not compiled a second time. Linux and
+      # Windows cover Unix and Windows cfg paths; macOS skips duplicate linting.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
-      # One build of every target, tests and the app binary together, so the
-      # test run and the self-check below reuse it. A separate `cargo run`
-      # resolved features differently (dev-dependencies turn on
-      # aw-core/golden) and recompiled every workspace crate.
-      - name: Build
-        run: cargo build --workspace --all-targets
+        if: runner.os != 'macOS'
+        run: cargo clippy --workspace --all-targets --no-deps
       - name: Tests
         run: cargo test --workspace
 
