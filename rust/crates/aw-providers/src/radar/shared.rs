@@ -577,13 +577,19 @@ impl Echo {
     pub fn details(&self, report: &Report, units: Units) -> String {
         let caps = &report.capabilities;
         let mut s = format!(
-            "{}. Grid points in the search area, {}. The farthest is {} away. {} {}, about {:.0} kilometer grid.",
+            "{}. Data points in the search area, {}. The farthest is {} away. {} {}, {} kilometer resolution.",
             self.label(units),
             self.points,
             units.distance(self.farthest_km),
             report.source.name,
             caps.basis.phrase(),
-            caps.resolution_km
+            if caps.resolution_km < 1. {
+                format!("about {:.2}", caps.resolution_km)
+                    .trim_end_matches('0')
+                    .to_string()
+            } else {
+                format!("about {:.0}", caps.resolution_km)
+            }
         );
         s += match (&self.rate, caps.rate, self.kind) {
             (Some(r), _, _) if !r.complete => {
