@@ -6,11 +6,11 @@ use aw_providers::{
     http::HttpClient,
     radar::{
         self,
-        precipitation::{self, Mosaic},
+        shared::{self, Clock, Echo, PrecipKind, Report, ScanCache, ScanContext, Units},
         Scan,
     },
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -21,34 +21,76 @@ use std::{
 };
 use wxdragon::{prelude::*, timer::Timer};
 
-type Layer<T> = Result<T, &'static str>;
+type Layer<T> = Result<T, String>;
 pub(super) struct Snapshot {
     storms: Layer<Scan>,
-    precipitation: Layer<Mosaic>,
+    precipitation: Layer<Report>,
 }
 
-pub(super) fn load(http: &dyn HttpClient, place: &Location, cancel: &AtomicBool) -> Snapshot {
+/// Both radar layers for `place`. Storm cells come from the live IEM table
+/// only; an archived replay leaves them out rather than mix times.
+pub(super) fn load(
+    http: &dyn HttpClient,
+    place: &Location,
+    clock: Clock,
+    cache: &ScanCache,
+    cancel: &AtomicBool,
+) -> Snapshot {
     std::thread::scope(|scope| {
-        let grid = scope.spawn(|| precipitation::fetch(http, place, cancel));
-        let mut storms = match radar::local_scan(http, place, Utc::now(), cancel) {
-            Ok(Some(scan)) => Ok(scan),
-            Ok(None) => Err("Storm tracking unavailable."),
-            Err(aw_providers::http::HttpError::Json { .. }) => {
-                Err("Storm table invalid or out of date.")
+        let grid = scope.spawn(|| precipitation(http, place, clock, cache, cancel));
+        let mut storms = if clock.is_archived() {
+            Err("Storm tracking is live only, so it is left out of this archived replay.".into())
+        } else {
+            match radar::local_scan(http, place, Utc::now(), cancel) {
+                Ok(Some(scan)) => Ok(scan),
+                Ok(None) => Err("Storm tracking unavailable.".into()),
+                Err(aw_providers::http::HttpError::Json { .. }) => {
+                    Err("Storm table invalid or out of date.".into())
+                }
+                Err(_) => Err("Storm table request failed.".into()),
             }
-            Err(_) => Err("Storm table request failed."),
         };
-        let mut precipitation = grid
+        let precipitation = grid
             .join()
-            .unwrap_or(Err("Precipitation grid unavailable."));
+            .unwrap_or_else(|_| Err("Precipitation radar unavailable.".into()));
         if !cancel.load(Ordering::Acquire) {
-            radar::add_landmarks(place, storms.as_mut().ok(), precipitation.as_mut().ok());
+            radar::add_landmarks(place, storms.as_mut().ok(), None);
         }
         Snapshot {
             storms,
             precipitation,
         }
     })
+}
+
+/// Whether any precipitation radar source covers `place`.
+pub(super) fn covered(place: &Location) -> bool {
+    shared::select(&radar::providers(), place).is_some()
+}
+
+fn precipitation(
+    http: &dyn HttpClient,
+    place: &Location,
+    clock: Clock,
+    cache: &ScanCache,
+    cancel: &AtomicBool,
+) -> Layer<Report> {
+    let providers = radar::providers();
+    let provider = shared::select(&providers, place)
+        .ok_or_else(|| shared::Failure::OutsideCoverage.sentence())?;
+    let ctx = ScanContext {
+        http,
+        clock,
+        cancel,
+        cache,
+    };
+    provider.scan(&ctx, place).map_err(|e| e.sentence())
+}
+
+/// When a report stops being shown, by the source's own age limit.
+fn expired(report: &Report, now: DateTime<Utc>) -> bool {
+    now - report.scanned
+        >= chrono::Duration::minutes(i64::from(report.capabilities.max_age_minutes))
 }
 
 // --offline uses the same views and controls with clearly labelled samples.
@@ -81,35 +123,44 @@ fn sample() -> Snapshot {
         max_dbz: 42.,
         ..cell.clone()
     };
+    let echo = |kind, km: f64, bearing, far: f64, points| Echo {
+        kind,
+        nearest_km: km,
+        bearing_deg: bearing,
+        farthest_km: far,
+        points,
+        footprint: vec![],
+        landmark: None,
+        rate: None,
+        intensity: None,
+        max_dbz: None,
+        motion: None,
+        radial: None,
+    };
+    let mut rain = echo(PrecipKind::Rain, 7. * shared::KM_PER_MILE, 315., 19., 16);
+    rain.rate = Some(shared::Rate {
+        peak: 3.2,
+        measure: shared::RateMeasure::Rainfall,
+        complete: true,
+    });
+    let snow = echo(PrecipKind::Snow, 33. * shared::KM_PER_MILE, 0., 72., 75);
+    let mut report = radar::precipitation::provider::report(
+        &radar::precipitation::Mosaic {
+            scanned: time,
+            partial: true,
+            areas: vec![],
+        },
+        shared::Freshness::Live { age_minutes: 3 },
+        String::new(),
+    );
+    report.echoes = vec![rain, snow];
     Snapshot {
         storms: Ok(Scan {
             checked: Utc::now(),
             cells: vec![cell, second],
             incomplete: false,
         }),
-        precipitation: Ok(Mosaic {
-            scanned: time,
-            partial: true,
-            areas: vec![
-                precipitation::Area {
-                    kind: "Rain",
-                    distance: 7.,
-                    bearing: 315.,
-                    farthest: 12.,
-                    points: 16,
-                    peak_mm_hr: Some(3.2),
-                    ..Default::default()
-                },
-                precipitation::Area {
-                    kind: "Snow",
-                    distance: 33.,
-                    bearing: 0.,
-                    farthest: 45.,
-                    points: 75,
-                    ..Default::default()
-                },
-            ],
-        }),
+        precipitation: Ok(report),
     }
 }
 
@@ -118,8 +169,8 @@ enum RowKey {
     Overview,
     Storm(String, String),
     // Restore a spatial selection, without assuming a persistent track.
-    Area(&'static str, Vec<u16>),
-    Isolated(&'static str),
+    Area(PrecipKind, Vec<u32>),
+    Isolated(PrecipKind),
 }
 
 fn selection(keys: &[RowKey], previous: Option<&RowKey>) -> usize {
@@ -151,41 +202,45 @@ struct PrecipRow {
     details: String,
 }
 
-fn precipitation_rows(grid: &Mosaic) -> Vec<PrecipRow> {
+fn precipitation_rows(report: &Report, units: Units) -> Vec<PrecipRow> {
     let mut rows = Vec::new();
     let mut grouped = Vec::new();
-    for area in &grid.areas {
-        if area.points == 1 && matches!(area.kind, "Rain" | "Snow") {
-            if grouped.contains(&area.kind) {
+    for echo in &report.echoes {
+        if echo.points == 1 && matches!(echo.kind, PrecipKind::Rain | PrecipKind::Snow) {
+            if grouped.contains(&echo.kind) {
                 continue;
             }
-            let singles: Vec<_> = grid
-                .areas
+            let singles: Vec<_> = report
+                .echoes
                 .iter()
-                .filter(|a| a.kind == area.kind && a.points == 1)
+                .filter(|e| e.kind == echo.kind && e.points == 1)
                 .collect();
             if singles.len() > 1 {
-                grouped.push(area.kind);
+                grouped.push(echo.kind);
                 let mut label = format!(
                     "{} isolated single points. Nearest is {}",
                     singles.len(),
-                    area.label()
+                    echo.label(units)
                 );
                 if let Some(rate) = singles
                     .iter()
-                    .filter_map(|a| a.peak_mm_hr)
-                    .max_by(f64::total_cmp)
+                    .filter_map(|e| e.rate.as_ref())
+                    .max_by(|a, b| a.peak.total_cmp(&b.peak))
                 {
-                    label += &format!(". Highest available estimate in this group is {rate:.1} millimeters per hour");
+                    label += &format!(
+                        ". Highest available estimate in this group is {}",
+                        rate.phrase().trim_start_matches("estimated peak rate ")
+                    );
                 }
                 let mut details = format!(
-                    "{label}. NOAA MRMS. Isolated points may be noise. No reliable motion or arrival estimate. All points by distance follow.\n"
+                    "{label}. {}. Isolated points may be noise. No reliable motion or arrival estimate. All points by distance follow.\n",
+                    report.source.name
                 );
-                for (i, a) in singles.iter().enumerate() {
-                    details += &format!("\n{}. {}.\n", i + 1, a.label());
+                for (i, e) in singles.iter().enumerate() {
+                    details += &format!("\n{}. {}.\n", i + 1, e.label(units));
                 }
                 rows.push(PrecipRow {
-                    key: RowKey::Isolated(area.kind),
+                    key: RowKey::Isolated(echo.kind),
                     label,
                     details,
                 });
@@ -193,9 +248,9 @@ fn precipitation_rows(grid: &Mosaic) -> Vec<PrecipRow> {
             }
         }
         rows.push(PrecipRow {
-            key: RowKey::Area(area.kind, area.footprint.clone()),
-            label: area.label(),
-            details: area.details(),
+            key: RowKey::Area(echo.kind, echo.footprint.clone()),
+            label: echo.label(units),
+            details: echo.details(report, units),
         });
     }
     rows
@@ -205,8 +260,8 @@ struct Radar {
     id: u64,
     place: Location,
     twelve: bool,
-    offline: bool,
-    http: Arc<dyn HttpClient>,
+    units: Units,
+    access: crate::app::RadarAccess,
     list: ListBox,
     details: TextCtrl,
     status: StaticText,
@@ -214,12 +269,15 @@ struct Radar {
     rows: RefCell<Vec<String>>,
     keys: RefCell<Vec<RowKey>>,
     previous: RefCell<Option<Scan>>,
-    history: RefCell<precipitation::History>,
     saved: Vec<Location>,
     last: RefCell<Option<Snapshot>>,
 }
 
 impl Radar {
+    fn sample(&self) -> bool {
+        self.access.http.is_none()
+    }
+
     fn refresh(&self) {
         if self.pending.borrow().is_some() {
             announce("Radar is already refreshing.");
@@ -230,83 +288,19 @@ impl Radar {
         self.status
             .set_label("Refreshing radar. Previous results may be out of date.");
         let place = self.place.clone();
-        let http = self.http.clone();
-        let offline = self.offline;
+        let access = self.access.clone();
         worker::in_background::<Self, _>(
             self.id,
-            move || {
-                if offline {
-                    sample()
-                } else {
-                    load(&*http, &place, &cancel)
-                }
+            move || match &access.http {
+                None => sample(),
+                Some(http) => load(&**http, &place, access.clock, &access.cache, &cancel),
             },
-            |ui, mut snap| {
-                if !ui.offline {
-                    if let Ok(grid) = &mut snap.precipitation {
-                        ui.history.borrow_mut().track(grid, &ui.place);
-                    }
-                }
+            |ui, snap| {
                 ui.pending.take();
                 if let Some(Ok(scan)) = ui.last.replace(Some(snap)).map(|s| s.storms) {
                     ui.previous.replace(Some(scan));
                 }
                 ui.render();
-            },
-        );
-    }
-
-    fn compare(&self) {
-        if self.offline || self.pending.borrow().is_some() {
-            announce("Scan comparison unavailable while offline or refreshing.");
-            return;
-        }
-        let Some(latest) = self
-            .last
-            .borrow()
-            .as_ref()
-            .and_then(|s| s.precipitation.as_ref().ok())
-            .filter(|g| !g.partial && Utc::now() - g.scanned < chrono::Duration::minutes(15))
-            .map(|g| g.scanned)
-        else {
-            announce("Comparison needs a current scan with complete precipitation coverage. Try refreshing radar.");
-            return;
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.pending.replace(Some(cancel.clone()));
-        let http = self.http.clone();
-        let place = self.place.clone();
-        let msg = "Checking precipitation scans from 4, 8 and 30 minutes earlier.";
-        self.status.set_label(msg);
-        announce(msg);
-        worker::in_background::<Self, _>(
-            self.id,
-            move || precipitation::prior_scans(&*http, &place, latest, &cancel),
-            move |ui, (mut history, count)| {
-                ui.pending.take();
-                let mut result =
-                    "Earlier scans unavailable or incomplete. Current data unchanged.".to_owned();
-                if let Some(grid) = ui
-                    .last
-                    .borrow_mut()
-                    .as_mut()
-                    .and_then(|s| s.precipitation.as_mut().ok())
-                {
-                    if count > 0
-                        && grid.scanned == latest
-                        && !grid.partial
-                        && Utc::now() - latest < chrono::Duration::minutes(15)
-                    {
-                        history.track(grid, &ui.place);
-                        ui.history.replace(history);
-                        result = format!("Compared {count} of 3 earlier precipitation scans. Read the overview and area details.");
-                    }
-                } else {
-                    result = "Precipitation scan expired. Refresh radar.".into();
-                }
-                ui.render();
-                ui.status.set_label(&result);
-                announce(&result);
             },
         );
     }
@@ -320,9 +314,11 @@ impl Radar {
         let mut rows = vec![String::new()];
         let mut keys = vec![RowKey::Overview];
         let mut overview = String::new();
-        let now = Utc::now();
-        let prefix = if self.offline {
+        let now = self.access.clock.now();
+        let prefix = if self.sample() {
             "Sample radar. Not real weather. "
+        } else if self.access.clock.is_archived() {
+            "Archived radar replay. Not live. "
         } else {
             ""
         };
@@ -336,11 +332,11 @@ impl Radar {
                     let checked = radar::local_time(scan.checked, &self.place, self.twelve);
                     let detail = c.details(
                         scan,
-                        old.as_ref().filter(|_| !self.offline),
+                        old.as_ref().filter(|_| !self.sample()),
                         &self.place,
                         self.twelve,
                     );
-                    let nearby = if self.offline {
+                    let nearby = if self.sample() {
                         String::new()
                     } else {
                         c.nearby(&self.place, &self.saved)
@@ -356,23 +352,22 @@ impl Radar {
         }
         overview += "\n\n";
         match &snapshot.precipitation {
-            Ok(grid) if now - grid.scanned < chrono::Duration::minutes(15) => {
-                overview += &grid.summary(&self.place, self.twelve);
-                if !self.offline {
-                    overview += &self.history.borrow_mut().record(grid);
-                }
-                for item in precipitation_rows(grid) {
+            Ok(report) if !expired(report, now) => {
+                overview += &shared::describe(report, &self.place, self.units, self.twelve);
+                for item in precipitation_rows(report, self.units) {
                     keys.push(item.key);
                     labels.push(item.label);
                     rows.push(format!(
-                        "{prefix}Scan from {}. {}{}",
-                        radar::local_time(grid.scanned, &self.place, self.twelve),
+                        "{prefix}Scan from {}. {}{}\n\nSource: {}. {}.",
+                        radar::local_time(report.scanned, &self.place, self.twelve),
                         item.details,
-                        if grid.partial {
+                        if matches!(report.coverage, shared::Coverage::Partial { .. }) {
                             " Coverage is incomplete."
                         } else {
                             ""
-                        }
+                        },
+                        report.source.attribution,
+                        report.source.licence
                     ));
                 }
             }
@@ -424,21 +419,23 @@ pub(super) fn show() {
     let st = state.borrow();
     let Some(place) = st.config.current_location.clone().filter(|p| {
         p.valid_coordinates()
-            && aw_core::is_us_location(p)
+            && covered(p)
             && !main_window::window_state(|s| s.all_locations_active)
     }) else {
         drop(st);
         main_window::message_box(
             &w.frame,
-            "Select one US location to explore local radar.",
+            "Select one location with radar coverage to explore local radar.",
             "Local Radar",
             MessageDialogStyle::OK,
         );
         return;
     };
-    let offline = st.offline;
+    let access = st.radar.clone();
+    let offline = access.http.is_none();
+    let archived = access.clock.is_archived();
     let twelve = st.config.settings.time_format_12hour;
-    let http = st.http.clone();
+    let units = Units::for_place(&place);
     let saved = st.config.locations.clone();
     drop(st);
     let dialog = Dialog::builder(
@@ -446,7 +443,13 @@ pub(super) fn show() {
         &format!(
             "Local Radar - {}{}",
             place.name,
-            if offline { " (sample)" } else { "" }
+            if offline {
+                " (sample)"
+            } else if archived {
+                " (archived replay)"
+            } else {
+                ""
+            }
         ),
     )
     .with_size(790, 580)
@@ -488,13 +491,8 @@ pub(super) fn show() {
     let refresh = Button::builder(&panel)
         .with_label("&Refresh radar (F5)")
         .build();
-    let compare = Button::builder(&panel)
-        .with_label("Compare &earlier precipitation scans")
-        .build();
-    compare.enable(!offline);
     let close = Button::builder(&panel).with_label("&Close").build();
     s.add(&refresh, 0, flags, 4);
-    s.add(&compare, 0, flags, 4);
     s.add(&close, 0, flags, 4);
     panel.set_sizer(s, true);
     let layout = BoxSizer::builder(Orientation::Vertical).build();
@@ -505,8 +503,8 @@ pub(super) fn show() {
         id,
         place,
         twelve,
-        offline,
-        http,
+        units,
+        access,
         list,
         details,
         status,
@@ -514,7 +512,6 @@ pub(super) fn show() {
         rows: Default::default(),
         keys: Default::default(),
         previous: Default::default(),
-        history: Default::default(),
         saved,
         last: Default::default(),
     });
@@ -524,19 +521,13 @@ pub(super) fn show() {
     list.on_item_double_clicked(move |_| details.set_focus());
     let view = ui.clone();
     refresh.on_click(move |_| view.refresh());
-    let view = ui.clone();
-    compare.on_click(move |_| view.compare());
     close.on_click(move |_| dialog.end_modal(ID_CLOSE));
     let view = ui.clone();
     dialog.bind_internal(EventType::CHAR_HOOK, move |e: Event| {
         match e.get_key_code() {
             Some(WXK_ESCAPE) => dialog.end_modal(ID_CLOSE),
             Some(WXK_F5) => view.refresh(),
-            Some(WXK_RETURN)
-                if !refresh.has_focus() && !compare.has_focus() && !close.has_focus() =>
-            {
-                details.set_focus()
-            }
+            Some(WXK_RETURN) if !refresh.has_focus() && !close.has_focus() => details.set_focus(),
             Some(k) if e.alt_down() && k == 'I' as i32 => list.set_focus(),
             Some(k) if e.alt_down() && k == 'D' as i32 => details.set_focus(),
             _ => {
@@ -549,21 +540,21 @@ pub(super) fn show() {
     let expiry = Timer::new(&dialog);
     let view = ui.clone();
     expiry.on_tick(move |_| {
-        let now = Utc::now();
+        let now = view.access.clock.now();
         let mut changed = false;
         if let Some(s) = view.last.borrow_mut().as_mut() {
             if s.storms
                 .as_ref()
                 .is_ok_and(|scan| now - scan.checked >= chrono::Duration::minutes(15))
             {
-                s.storms = Err("Storm snapshot expired. Refresh radar.");
+                s.storms = Err("Storm snapshot expired. Refresh radar.".into());
                 changed = true;
             }
             if s.precipitation
                 .as_ref()
-                .is_ok_and(|g| now - g.scanned >= chrono::Duration::minutes(15))
+                .is_ok_and(|report| expired(report, now))
             {
-                s.precipitation = Err("Precipitation scan expired. Refresh radar.");
+                s.precipitation = Err("Precipitation scan expired. Refresh radar.".into());
                 changed = true;
             }
         }
@@ -584,13 +575,15 @@ pub(super) fn show() {
 }
 
 impl Snapshot {
+    /// The Local Broadcast radar segment: the same words as the Local Radar
+    /// overview, from the same report.
     pub(super) fn broadcast(
-        &mut self,
+        &self,
         place: &Location,
         twelve: bool,
-        history: &mut precipitation::History,
-    ) -> (chrono::DateTime<Utc>, String, &'static str) {
-        let mut time = Utc::now();
+        clock: Clock,
+    ) -> (DateTime<Utc>, String, &'static str) {
+        let mut time = clock.now();
         let mut text = match &self.storms {
             Ok(scan) => {
                 time = time.min(scan.checked);
@@ -602,14 +595,13 @@ impl Snapshot {
         let msg = match (&self.storms, &self.precipitation) {
             (Ok(_), Ok(_)) => "Local radar added.",
             (Err(_), Err(_)) => "Radar unavailable. Forecast still available.",
+            (Err(_), Ok(_)) if clock.is_archived() => "Archived radar replay added.",
             _ => "Partial radar data. Check Local Radar for details.",
         };
-        match &mut self.precipitation {
-            Ok(g) => {
-                history.track(g, place);
-                time = time.min(g.scanned);
-                text += &g.summary(place, twelve);
-                text += &history.record(g);
+        match &self.precipitation {
+            Ok(report) => {
+                time = time.min(report.scanned);
+                text += &shared::describe(report, place, Units::for_place(place), twelve);
             }
             Err(e) => text += e,
         }
@@ -625,7 +617,7 @@ mod tests {
         let keys = [
             RowKey::Overview,
             RowKey::Storm("KX".into(), "A1".into()),
-            RowKey::Area("Snow", vec![3, 4, 5]),
+            RowKey::Area(PrecipKind::Snow, vec![3, 4, 5]),
         ];
         assert_eq!(selection(&keys, Some(&keys[1])), 1);
         assert_eq!(
@@ -633,38 +625,43 @@ mod tests {
             0
         );
         assert_eq!(
-            selection(&keys, Some(&RowKey::Area("Snow", vec![2, 3, 4]))),
+            selection(&keys, Some(&RowKey::Area(PrecipKind::Snow, vec![2, 3, 4]))),
             2
         );
         assert_eq!(
-            selection(&keys, Some(&RowKey::Area("Snow", vec![1, 2, 3]))),
+            selection(&keys, Some(&RowKey::Area(PrecipKind::Snow, vec![1, 2, 3]))),
             0
         );
         assert_eq!(
-            selection(&keys, Some(&RowKey::Area("Rain", vec![3, 4, 5]))),
+            selection(&keys, Some(&RowKey::Area(PrecipKind::Rain, vec![3, 4, 5]))),
             0
         );
     }
 
     #[test]
     fn single_pixel_group_keeps_every_rate_and_hail_stays_separate() {
-        let mut grid = sample().precipitation.unwrap();
-        let single = |kind, rate| precipitation::Area {
+        let mut report = sample().precipitation.unwrap();
+        let base = report.echoes[0].clone();
+        let single = |kind, rate: Option<f64>| Echo {
             kind,
-            peak_mm_hr: rate,
             points: 1,
-            ..Default::default()
+            rate: rate.map(|peak| shared::Rate {
+                peak,
+                measure: shared::RateMeasure::Rainfall,
+                complete: true,
+            }),
+            ..base.clone()
         };
-        grid.areas = vec![
-            single("Rain", Some(1.)),
-            single("Rain", Some(42.)),
-            single("Hail indication", None),
-            single("Hail indication", None),
-            single("Snow", None),
+        report.echoes = vec![
+            single(PrecipKind::Rain, Some(1.)),
+            single(PrecipKind::Rain, Some(42.)),
+            single(PrecipKind::HailIndication, None),
+            single(PrecipKind::HailIndication, None),
+            single(PrecipKind::Snow, None),
         ];
-        let rows = precipitation_rows(&grid);
+        let rows = precipitation_rows(&report, Units::Imperial);
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].key, RowKey::Isolated("Rain"));
+        assert_eq!(rows[0].key, RowKey::Isolated(PrecipKind::Rain));
         assert!(rows[0].details.contains("1.0 millimeters"));
         assert!(rows[0].details.contains("42.0 millimeters"));
         assert!(rows[0].label.contains("42.0 millimeters"));
@@ -677,7 +674,7 @@ mod tests {
         let mut snapshot = sample();
         snapshot.storms.as_mut().unwrap().cells.clear();
         let place = Location::new("Home", 40., -90.).with_country("US");
-        let (_, text, _) = snapshot.broadcast(&place, true, &mut precipitation::History::default());
+        let (_, text, _) = snapshot.broadcast(&place, true, Clock::Live);
         assert!(text.contains("No recent storm cells reported"));
         assert!(text.contains("3.2 millimeters per hour, nearest edge about 7 miles northwest"));
         assert!(text.contains("Snow, nearest edge about 33 miles north"));
@@ -687,26 +684,35 @@ mod tests {
     fn local_radar_layers_fail_independently_without_a_false_clear() {
         let place = Location::new("Home", 40., -90.).with_country("US");
         let mut snapshot = sample();
-        let mut history = precipitation::History::default();
-        snapshot.storms = Err("Storm table unavailable.");
-        let (_, text, msg) = snapshot.broadcast(&place, true, &mut history);
+        snapshot.storms = Err("Storm table unavailable.".into());
+        let (_, text, msg) = snapshot.broadcast(&place, true, Clock::Live);
         assert!(
             text.contains("Rain")
                 && text.contains("Snow")
                 && text.contains("unavailable")
                 && msg.contains("Partial")
         );
-        snapshot.precipitation = Err("Grid unavailable.");
-        let (_, text, msg) = snapshot.broadcast(&place, false, &mut history);
+        snapshot.precipitation = Err("Grid unavailable.".into());
+        let (_, text, msg) = snapshot.broadcast(&place, false, Clock::Live);
         assert!(
             msg.contains("unavailable")
                 && !text.contains("No recent")
                 && !text.contains("No precipitation")
         );
         snapshot.storms = sample().storms;
-        let (_, text, msg) = snapshot.broadcast(&place, true, &mut history);
+        let (_, text, msg) = snapshot.broadcast(&place, true, Clock::Live);
         assert!(
             msg.contains("Partial") && text.contains("hail") && text.contains("Grid unavailable")
         );
+    }
+
+    #[test]
+    fn places_without_a_radar_source_are_refused_up_front() {
+        assert!(covered(
+            &Location::new("New York", 40.71, -74.01).with_country("US")
+        ));
+        assert!(!covered(
+            &Location::new("Sydney", -33.87, 151.21).with_country("AU")
+        ));
     }
 }

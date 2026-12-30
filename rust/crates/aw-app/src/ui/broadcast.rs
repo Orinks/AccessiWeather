@@ -471,8 +471,7 @@ struct Broadcast {
     offline: bool,
     settings: AppSettings,
     dir: std::path::PathBuf,
-    http: Arc<dyn aw_providers::http::HttpClient>,
-    history: RefCell<aw_providers::radar::precipitation::History>,
+    radar_access: crate::app::RadarAccess,
     radar_checked: std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>>,
 
     id: u64,
@@ -527,10 +526,11 @@ impl Broadcast {
             report.forecast = forecast;
             report.commentary = None;
         }
+        let radar_now = self.radar_access.clock.now();
         if self
             .radar_checked
             .get()
-            .is_some_and(|t| now - t >= chrono::Duration::minutes(15))
+            .is_some_and(|t| radar_now - t >= chrono::Duration::minutes(15))
         {
             report.radar = Some("Radar snapshot expired. Check Local Radar.".into());
         }
@@ -554,7 +554,7 @@ impl Broadcast {
         if self
             .radar_checked
             .get()
-            .is_none_or(|t| chrono::Utc::now() - t >= chrono::Duration::minutes(15))
+            .is_none_or(|t| self.radar_access.clock.now() - t >= chrono::Duration::minutes(15))
         {
             self.check_radar();
         }
@@ -611,14 +611,14 @@ impl Broadcast {
     }
 
     fn check_radar(&self) {
-        if self.offline {
+        let Some(http) = self.radar_access.http.clone() else {
             self.radar_status
                 .set_label("Sample mode. Live radar, downloads and AI are off.");
             return;
-        }
-        if !aw_core::is_us_location(&self.place) {
+        };
+        if !super::local_radar::covered(&self.place) {
             self.radar_status
-                .set_label("Local radar covers US locations only.");
+                .set_label("No radar source covers this location.");
             return;
         }
         if self.radar.borrow().is_some() {
@@ -626,21 +626,22 @@ impl Broadcast {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.radar.replace(Some(cancel.clone()));
-        let http = self.http.clone();
         let place = self.place.clone();
         let twelve = self.settings.time_format_12hour;
+        let access = self.radar_access.clone();
         worker::in_background::<Broadcast, _>(
             self.id,
             move || {
-                let snapshot = super::local_radar::load(&*http, &place, &cancel);
+                let snapshot =
+                    super::local_radar::load(&*http, &place, access.clock, &access.cache, &cancel);
                 (cancel, snapshot)
             },
-            move |ui, (cancel, mut snapshot)| {
+            move |ui, (cancel, snapshot)| {
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
                 let (time, radar, msg) =
-                    snapshot.broadcast(&ui.place, twelve, &mut ui.history.borrow_mut());
+                    snapshot.broadcast(&ui.place, twelve, ui.radar_access.clock);
                 ui.radar.take();
                 ui.radar_checked.set(Some(time));
                 ui.report.borrow_mut().radar = Some(radar);
@@ -995,7 +996,7 @@ pub(super) fn show() {
         forecast,
         ..Default::default()
     };
-    let http = st.http.clone();
+    let radar_access = st.radar.clone();
     let prefs = Preferences::read(
         st.config
             .settings
@@ -1094,8 +1095,7 @@ pub(super) fn show() {
         offline,
         settings: settings.clone(),
         dir: voices.join(PACKAGE),
-        http,
-        history: Default::default(),
+        radar_access,
         radar_checked: Default::default(),
         id,
         report: RefCell::new(report),
