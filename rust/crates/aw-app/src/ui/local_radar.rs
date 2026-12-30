@@ -54,20 +54,18 @@ pub(super) fn load(
                 Err(_) => Err("Storm tracking could not be reached.".into()),
             }
         };
-        let precipitation = grid
-            .join()
-            .unwrap_or_else(|_| Err("Precipitation radar unavailable.".into()));
+        let precipitation = grid.join().unwrap_or_else(|_| {
+            Err(shared::Failure::Unavailable(
+                "Precipitation radar unavailable.".into(),
+            ))
+        });
         if !cancel.load(Ordering::Acquire) {
             radar::add_landmarks(place, storms.as_mut().ok(), None);
         }
         let doppler = velocity
             .join()
             .unwrap_or_else(|_| Err("Doppler velocity unavailable.".into()));
-        Snapshot {
-            storms,
-            precipitation,
-            doppler,
-        }
+        Snapshot::from_layers(storms, precipitation, doppler)
     })
 }
 
@@ -110,17 +108,16 @@ fn precipitation(
     clock: Clock,
     cache: &ScanCache,
     cancel: &AtomicBool,
-) -> Layer<Report> {
+) -> Result<Report, shared::Failure> {
     let providers = radar::providers();
-    let provider = shared::select(&providers, place)
-        .ok_or_else(|| shared::Failure::OutsideCoverage.sentence())?;
+    let provider = shared::select(&providers, place).ok_or(shared::Failure::OutsideCoverage)?;
     let ctx = ScanContext {
         http,
         clock,
         cancel,
         cache,
     };
-    provider.scan(&ctx, place).map_err(|e| e.sentence())
+    provider.scan(&ctx, place)
 }
 
 /// When a report stops being shown, by the source's own age limit.
@@ -691,7 +688,6 @@ impl Snapshot {
                 time = time.min(report.scanned);
                 text += &shared::describe(report, place, Units::for_place(place), twelve);
             }
-            Err(_) if doppler.is_some() => text += "The precipitation map is unavailable.",
             Err(e) => text += e,
         }
         if let Some(report) = doppler {
@@ -700,6 +696,29 @@ impl Snapshot {
             text += &shared::describe(report, place, Units::for_place(place), twelve);
         }
         (time, text, msg)
+    }
+
+    /// Scope a failed map download to its layer in both the overview and the
+    /// broadcast. A general radar failure would contradict the Doppler scan.
+    fn from_layers(
+        storms: Layer<Scan>,
+        precipitation: Result<Report, shared::Failure>,
+        doppler: Layer<Report>,
+    ) -> Self {
+        let precipitation = precipitation.map_err(|failure| match failure {
+            shared::Failure::Unavailable(_) if doppler.is_ok() => {
+                "The precipitation map is unavailable.".into()
+            }
+            shared::Failure::Stale { .. } if doppler.is_ok() => {
+                "The precipitation map is out of date.".into()
+            }
+            other => other.sentence(),
+        });
+        Self {
+            storms,
+            precipitation,
+            doppler,
+        }
     }
 
     /// True only when a layer crossed its age limit and the view needs a redraw.
@@ -841,11 +860,17 @@ mod tests {
     fn idle_doppler_only_expires_on_the_first_tick_at_its_limit() {
         let (place, report) = battle_creek_doppler();
         let limit = report.scanned + chrono::Duration::minutes(15);
-        let mut snapshot = Snapshot {
-            storms: Err("Storm tracking unavailable.".into()),
-            precipitation: Err("Grid unavailable.".into()),
-            doppler: Ok(report),
-        };
+        let mut snapshot = Snapshot::from_layers(
+            Err("Storm tracking unavailable.".into()),
+            Err(shared::Failure::Stale {
+                scanned: report.scanned - chrono::Duration::minutes(5),
+            }),
+            Ok(report),
+        );
+        assert_eq!(
+            snapshot.precipitation.as_ref().unwrap_err(),
+            "The precipitation map is out of date."
+        );
         assert!(!snapshot.expire_layers(limit - chrono::Duration::seconds(1)));
         assert_eq!(snapshot.doppler.as_ref().unwrap().echoes.len(), 1);
         assert!(snapshot.expire_layers(limit));
@@ -878,11 +903,13 @@ mod tests {
     fn doppler_only_broadcast_reports_partial_coverage_and_skips_expired_velocity() {
         let (place, report) = battle_creek_doppler();
         let at = report.scanned;
-        let mut snapshot = Snapshot {
-            storms: Err("Storm tracking unavailable.".into()),
-            precipitation: Err("Grid unavailable.".into()),
-            doppler: Ok(report),
-        };
+        let mut snapshot = Snapshot::from_layers(
+            Err("Storm tracking unavailable.".into()),
+            Err(shared::Failure::Unavailable(
+                "Radar data could not be downloaded.".into(),
+            )),
+            Ok(report),
+        );
         let (time, text, status) = snapshot.broadcast(&place, true, Clock::Archived(at));
         assert_eq!(time, at);
         assert!(
