@@ -55,6 +55,20 @@ fn archive(kind: Kind, at: DateTime<Utc>) -> String {
     )
 }
 
+/// One scan's downloads. Remembers when the main MRMS server has failed so
+/// the remaining files come straight from the mirror.
+struct Fetch<'a, 'b> {
+    ctx: &'a ScanContext<'b>,
+    live: std::cell::Cell<bool>,
+}
+
+impl<'b> std::ops::Deref for Fetch<'_, 'b> {
+    type Target = ScanContext<'b>;
+    fn deref(&self) -> &ScanContext<'b> {
+        self.ctx
+    }
+}
+
 /// NOAA MRMS surface precipitation type and rate for the contiguous US.
 #[derive(Default)]
 pub struct Mrms;
@@ -107,6 +121,10 @@ impl RadarProvider for Mrms {
         if self.reach(place) == Reach::Outside {
             return Err(Failure::OutsideCoverage);
         }
+        let ctx = &Fetch {
+            ctx,
+            live: std::cell::Cell::new(true),
+        };
         let (scanned, pixels) = latest_flag(ctx)?;
         let caps = capabilities();
         let fresh = freshness(scanned, ctx.clock, &caps)?;
@@ -224,25 +242,32 @@ fn unpack(bytes: &[u8], kind: Kind) -> Option<(DateTime<Utc>, Vec<u8>)> {
 
 /// The scan at exactly `at`, from the live server or the archive, checked
 /// against the timestamp inside the file.
-fn exact(ctx: &ScanContext<'_>, kind: Kind, at: DateTime<Utc>) -> Option<(DateTime<Utc>, Vec<u8>)> {
+fn exact(ctx: &Fetch<'_, '_>, kind: Kind, at: DateTime<Utc>) -> Option<(DateTime<Utc>, Vec<u8>)> {
     let urls = match ctx.clock {
-        Clock::Live => vec![live_url(kind, at), archive(kind, at)],
+        Clock::Live if ctx.live.get() => vec![live_url(kind, at), archive(kind, at)],
+        Clock::Live => vec![archive(kind, at)],
         Clock::Archived(_) => vec![archive(kind, at)],
     };
     for url in urls {
         if ctx.cancelled() {
             return None;
         }
-        if let Ok(bytes) = ctx.get(&url, LIMIT) {
-            if let Some((time, data)) = unpack(&bytes, kind).filter(|(t, _)| *t == at) {
-                return Some((time, data));
+        match ctx.get(&url, LIMIT) {
+            Ok(bytes) => {
+                if let Some((time, data)) = unpack(&bytes, kind).filter(|(t, _)| *t == at) {
+                    return Some((time, data));
+                }
             }
+            // A transport failure on the main server: use the mirror for
+            // the rest of this scan instead of trying it for every file.
+            Err(Failure::Unavailable(_)) if url.starts_with(LIVE) => ctx.live.set(false),
+            Err(_) => {}
         }
     }
     None
 }
 
-fn latest_flag(ctx: &ScanContext<'_>) -> Result<(DateTime<Utc>, Vec<u8>), Failure> {
+fn latest_flag(ctx: &Fetch<'_, '_>) -> Result<(DateTime<Utc>, Vec<u8>), Failure> {
     let bad = || Failure::Invalid("Invalid or unsupported NOAA precipitation grid.".into());
     match ctx.clock {
         Clock::Archived(at) => {
@@ -257,6 +282,7 @@ fn latest_flag(ctx: &ScanContext<'_>) -> Result<(DateTime<Utc>, Vec<u8>), Failur
                 Ok(found) => Ok(found),
                 Err(Failure::Cancelled) => Err(Failure::Cancelled),
                 Err(first) => {
+                    ctx.live.set(false);
                     let Some(at) = newest_archived(ctx, Utc::now()) else {
                         return Err(first);
                     };
@@ -269,7 +295,7 @@ fn latest_flag(ctx: &ScanContext<'_>) -> Result<(DateTime<Utc>, Vec<u8>), Failur
 
 /// The newest flag timestamp in the archive bucket, looking at this hour and
 /// the previous one. One small listing request each, not cached.
-fn newest_archived(ctx: &ScanContext<'_>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn newest_archived(ctx: &Fetch<'_, '_>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     for back in [0, 1] {
         if ctx.cancelled() {
             return None;
@@ -306,7 +332,7 @@ fn newest_key(xml: &str) -> Option<DateTime<Utc>> {
 
 /// Comparison history from exact earlier scans. A missing scan is skipped,
 /// never replaced by a different time.
-fn priors(ctx: &ScanContext<'_>, place: &Location, latest: DateTime<Utc>) -> History {
+fn priors(ctx: &Fetch<'_, '_>, place: &Location, latest: DateTime<Utc>) -> History {
     let mut history = History::default();
     for minutes in PRIORS {
         if ctx.cancelled() {

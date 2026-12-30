@@ -356,7 +356,9 @@ pub(crate) fn update_zone_metadata(
     location_name: &str,
     fields: &ZoneFields,
 ) -> bool {
-    if fields.is_empty() {
+    // Sample data is recorded for New York and London. Its zones and time
+    // zone don't belong to the location the sample is shown for.
+    if fields.is_empty() || st.offline {
         return false;
     }
     let Some(location) = st

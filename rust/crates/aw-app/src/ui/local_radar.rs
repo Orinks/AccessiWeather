@@ -45,9 +45,9 @@ pub(super) fn load(
                 Ok(Some(scan)) => Ok(scan),
                 Ok(None) => Err("Storm tracking unavailable.".into()),
                 Err(aw_providers::http::HttpError::Json { .. }) => {
-                    Err("Storm table invalid or out of date.".into())
+                    Err("Storm tracking data was invalid or out of date.".into())
                 }
-                Err(_) => Err("Storm table request failed.".into()),
+                Err(_) => Err("Storm tracking could not be reached.".into()),
             }
         };
         let precipitation = grid
@@ -208,20 +208,31 @@ fn precipitation_rows(report: &Report, units: Units) -> Vec<PrecipRow> {
     let mut rows = Vec::new();
     let mut grouped = Vec::new();
     for echo in &report.echoes {
-        if echo.points == 1 && matches!(echo.kind, PrecipKind::Rain | PrecipKind::Snow) {
+        let caps = &report.capabilities;
+        if echo.is_small(caps) && matches!(echo.kind, PrecipKind::Rain | PrecipKind::Snow) {
             if grouped.contains(&echo.kind) {
                 continue;
             }
             let singles: Vec<_> = report
                 .echoes
                 .iter()
-                .filter(|e| e.kind == echo.kind && e.points == 1)
+                .filter(|e| e.kind == echo.kind && e.is_small(caps))
                 .collect();
             if singles.len() > 1 {
                 grouped.push(echo.kind);
                 let mut label = format!(
-                    "{} isolated single points. Nearest is {}",
+                    "{} small patches under {:.0} square {}. Nearest is {}",
                     singles.len(),
+                    if units == Units::Imperial {
+                        shared::SMALL_KM2 / 2.59
+                    } else {
+                        shared::SMALL_KM2
+                    },
+                    if units == Units::Imperial {
+                        "miles"
+                    } else {
+                        "kilometers"
+                    },
                     echo.label(units)
                 );
                 if let Some(rate) = singles
@@ -235,7 +246,7 @@ fn precipitation_rows(report: &Report, units: Units) -> Vec<PrecipRow> {
                     );
                 }
                 let mut details = format!(
-                    "{label}. {}. Isolated points may be noise. No reliable motion or arrival estimate. All points by distance follow.\n",
+                    "{label}. {}. Small patches may be noise. No reliable motion or arrival estimate. All patches by distance follow.\n",
                     report.source.name
                 );
                 for (i, e) in singles.iter().enumerate() {
@@ -376,14 +387,24 @@ impl Radar {
             Ok(_) => overview += "Precipitation scan expired. Refresh radar.",
             Err(msg) => overview += msg,
         }
+        let full = matches!(
+            &snapshot.precipitation,
+            Ok(r) if r.coverage == shared::Coverage::Full
+        ) && snapshot.storms.as_ref().map_or(true, |s| !s.incomplete);
+        let coverage = if full {
+            ""
+        } else {
+            " Coverage may be incomplete."
+        };
         rows[0] = format!(
-            "{prefix}{overview}\n\nTimes and distances refer to this snapshot. Coverage may be incomplete. \
+            "{prefix}{overview}\n\nTimes and distances refer to this snapshot.{coverage} \
             Check official Weather Alerts. Use arrows, Home or End to choose a detection, \
             Enter for details, F5 to refresh."
         );
         let mut summary = format!(
-            "{prefix}{} radar items. {}",
+            "{prefix}{} radar {}. {}",
             rows.len() - 1,
+            if rows.len() == 2 { "item" } else { "items" },
             if labels.len() == 1 {
                 "Read overview for coverage."
             } else {

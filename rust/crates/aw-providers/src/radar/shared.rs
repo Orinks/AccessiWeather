@@ -342,9 +342,12 @@ impl ScanContext<'_> {
             return Err(Failure::Cancelled);
         }
         let bytes = self.cache.get_or_fetch(url, immutable, || {
-            self.http
-                .get_binary(url, limit)
-                .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
+            self.http.get_binary(url, limit).map_err(|e| {
+                // The URL and transport detail go to the log, not to
+                // text a screen reader reads character by character.
+                tracing::warn!("radar download failed: {e}");
+                Failure::Unavailable("Radar data could not be downloaded.".into())
+            })
         })?;
         if self.cancelled() {
             return Err(Failure::Cancelled);
@@ -496,7 +499,15 @@ pub fn compass(deg: f64) -> &'static str {
     super::compass(deg)
 }
 
+/// Echoes smaller than this are summarized as small patches.
+pub const SMALL_KM2: f64 = 10.;
+
 impl Echo {
+    /// Under [`SMALL_KM2`] at the source's grid resolution.
+    pub fn is_small(&self, caps: &Capabilities) -> bool {
+        (self.points as f64) * caps.resolution_km.powi(2) < SMALL_KM2
+    }
+
     /// One line for a list control or a sentence in the broadcast.
     pub fn label(&self, units: Units) -> String {
         let name = match self.intensity {
@@ -566,13 +577,19 @@ impl Echo {
     pub fn details(&self, report: &Report, units: Units) -> String {
         let caps = &report.capabilities;
         let mut s = format!(
-            "{}. Grid points in the search area, {}. The farthest is {} away. {} {}, about {:.0} kilometer grid.",
+            "{}. Data points in the search area, {}. The farthest is {} away. {} {}, {} kilometer resolution.",
             self.label(units),
             self.points,
             units.distance(self.farthest_km),
             report.source.name,
             caps.basis.phrase(),
-            caps.resolution_km
+            if caps.resolution_km < 1. {
+                format!("about {:.2}", caps.resolution_km)
+                    .trim_end_matches('0')
+                    .to_string()
+            } else {
+                format!("about {:.0}", caps.resolution_km)
+            }
         );
         s += match (&self.rate, caps.rate, self.kind) {
             (Some(r), _, _) if !r.complete => {
@@ -636,8 +653,9 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
     let when = super::local_time(report.scanned, place, twelve);
     let mut s = match report.freshness {
         Freshness::Archived => format!(
-            "Archived {} scan from {when}, not live. ",
-            report.source.name
+            "Archived {} scan from {when}, {} UTC, not live. ",
+            report.source.name,
+            report.scanned.format("%H:%M")
         ),
         Freshness::Live { .. } => format!("{}, {when}. ", report.source.name),
         Freshness::Delayed { age_minutes } => format!(
@@ -664,11 +682,31 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
             );
         }
         (coverage, false) => {
-            let n = report.echoes.len();
-            s += &format!(
-                "{n} precipitation {} within {radius}. ",
-                if n == 1 { "area" } else { "areas" }
-            );
+            let caps = &report.capabilities;
+            let small = report.echoes.iter().filter(|e| e.is_small(caps)).count();
+            let n = report.echoes.len() - small;
+            let plural = |n: usize, one: &'static str, many: &'static str| {
+                if n == 1 {
+                    one
+                } else {
+                    many
+                }
+            };
+            s += &match (n, small) {
+                (n, 0) => format!(
+                    "{n} precipitation {} within {radius}. ",
+                    plural(n, "area", "areas")
+                ),
+                (0, small) => format!(
+                    "{small} small precipitation {} within {radius}. ",
+                    plural(small, "patch", "patches")
+                ),
+                (n, small) => format!(
+                    "{n} precipitation {} within {radius}, plus {small} small {}. ",
+                    plural(n, "area", "areas"),
+                    plural(small, "patch", "patches")
+                ),
+            };
             let mut told: Vec<PrecipKind> = Vec::new();
             let mut lines = Vec::new();
             for e in &report.echoes {
@@ -703,7 +741,13 @@ pub fn freshness(
 ) -> Result<Freshness, Failure> {
     let now = clock.now();
     let age = (now - scanned).num_minutes();
-    if scanned > now + Duration::minutes(5) || age > i64::from(caps.max_age_minutes) {
+    // A live clock may be a few minutes slow. An archived clock is exact:
+    // a replay never uses a scan from after its own time.
+    let ahead = match clock {
+        Clock::Live => Duration::minutes(5),
+        Clock::Archived(_) => Duration::zero(),
+    };
+    if scanned > now + ahead || age > i64::from(caps.max_age_minutes) {
         return Err(Failure::Stale { scanned });
     }
     Ok(match clock {
@@ -835,6 +879,28 @@ mod tests {
             true,
         );
         assert!(text.contains("1 precipitation area within 60 miles"));
+        let mut tiny = echo(PrecipKind::Rain, 30.);
+        tiny.points = 3;
+        let both = describe(
+            &report(
+                Coverage::Full,
+                vec![echo(PrecipKind::Snow, 5.), tiny.clone(), tiny.clone()],
+            ),
+            &place,
+            Units::Imperial,
+            true,
+        );
+        assert!(
+            both.contains("1 precipitation area within 60 miles, plus 2 small patches."),
+            "{both}"
+        );
+        let only = describe(
+            &report(Coverage::Full, vec![tiny]),
+            &place,
+            Units::Imperial,
+            true,
+        );
+        assert!(only.contains("1 small precipitation patch within 60 miles."));
     }
 
     #[test]
@@ -872,7 +938,7 @@ mod tests {
             Err(Failure::Stale { scanned: at })
         );
         assert!(freshness(at, Clock::Live, &caps()).is_err());
-        assert!(freshness(at + Duration::minutes(6), Clock::Archived(at), &caps()).is_err());
+        assert!(freshness(at + Duration::seconds(5), Clock::Archived(at), &caps()).is_err());
         assert_eq!(
             freshness(Utc::now() - Duration::minutes(9), Clock::Live, &caps()),
             Ok(Freshness::Delayed { age_minutes: 9 })
