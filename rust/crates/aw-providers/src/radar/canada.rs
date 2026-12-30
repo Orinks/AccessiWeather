@@ -191,7 +191,13 @@ impl RadarProvider for Eccc {
         let tries = if ctx.clock.is_archived() { 1 } else { TRIES };
         for back in 0..tries {
             let at = newest - Duration::minutes(6 * back);
-            let fresh = freshness(at, ctx.clock, &capabilities())?;
+            let fresh = match freshness(at, ctx.clock, &capabilities()) {
+                Ok(f) => f,
+                // An older step past the age limit: report why the newer
+                // scans failed, not that this one would be stale.
+                Err(_) if back > 0 => break,
+                Err(e) => return Err(e),
+            };
             match scan_at(ctx, place, at, radius_km) {
                 Ok(grids) => return report(place, at, fresh, radius_km, &grids),
                 Err(Failure::Cancelled) => return Err(Failure::Cancelled),
@@ -254,7 +260,13 @@ fn scan_at(
             .map(|b| b.as_ref().clone())
     };
     // The rain rate is the one layer everything else needs.
-    let rain = get(Layer::Rain)?;
+    let rain = get(Layer::Rain).map_err(|e| match e {
+        Failure::Unavailable(detail) => {
+            tracing::warn!("ECCC radar request failed: {detail}");
+            Failure::Unavailable("Could not reach Environment Canada radar.".into())
+        }
+        other => other,
+    })?;
     GeoTiff::parse(&rain).map_err(|e| {
         Failure::Invalid(format!(
             "Environment Canada radar grid could not be read: {e}."
