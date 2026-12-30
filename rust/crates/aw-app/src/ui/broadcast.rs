@@ -1653,9 +1653,49 @@ mod tests {
             let name = path.rsplit('/').next().ok_or_else(missing)?;
             let root =
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/radar");
-            std::fs::read(root.join(name))
-                .or_else(|_| std::fs::read(root.join("archive-20261128").join(name)))
-                .map_err(|_| missing())
+            ["", "archive-20261128", "archive-20260715"]
+                .iter()
+                .find_map(|dir| std::fs::read(root.join(dir).join(name)).ok())
+                .ok_or_else(missing)
+        }
+    }
+
+    /// Real motion from three archived NOAA scans 4 minutes apart. Checked
+    /// against later scans: the edge came within about 1.5 km of the point
+    /// from 21:08 to 21:20 UTC, passing just north of it, then moved away.
+    #[test]
+    fn archived_noaa_motion_and_near_pass_from_real_consecutive_scans() {
+        use aw_providers::radar::shared::{Clock, ScanCache};
+        let at: chrono::DateTime<chrono::Utc> = "2026-07-15T21:00:00Z".parse().unwrap();
+        let mut place =
+            aw_core::Location::new("Alabama motion point", 32.0, -86.0).with_country("US");
+        place.timezone = Some("America/Chicago".into());
+        let cache = ScanCache::default();
+        let cancel = AtomicBool::new(false);
+        let snapshot = super::super::local_radar::load(
+            &NoaaArchive,
+            &place,
+            Clock::Archived(at),
+            &cache,
+            &cancel,
+        );
+        let (_, radar, _) = snapshot.broadcast(&place, true, Clock::Archived(at));
+        assert!(
+            radar.contains("July 15 at 4:00 PM CDT, 21:00 UTC, not live"),
+            "{radar}"
+        );
+        assert!(
+            radar.contains("Rain, nearest edge about 2 miles north-northwest")
+                && radar.contains("3 scans over 8 minutes suggest movement toward the east-southeast at about 10 miles per hour")
+                && radar.contains("its edge may pass near the location about 15 minutes after the scan"),
+            "{radar}"
+        );
+        if let Some(dir) = std::env::var_os("AW_TRANSCRIPT_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join("archived-motion-alabama.txt"),
+                &radar,
+            )
+            .unwrap();
         }
     }
 
