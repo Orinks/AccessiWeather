@@ -61,7 +61,9 @@ fn main() {
     let providers = radar::providers();
     for place in &mut places {
         place.timezone = Some(
-            if place.longitude < -100. {
+            if place.longitude < -115. {
+                "America/Los_Angeles"
+            } else if place.longitude < -100. {
                 "America/Denver"
             } else {
                 "America/Detroit"

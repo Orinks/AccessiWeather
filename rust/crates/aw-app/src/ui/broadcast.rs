@@ -1720,8 +1720,7 @@ mod tests {
             let spoken = with.text();
             assert!(spoken.starts_with(&forecast));
             assert!(
-                radar.contains(&format!("within 60 miles. {want}"))
-                    && radar.contains("at or near the location"),
+                radar.contains(&format!(". {want} at or near the location")),
                 "{radar}"
             );
             assert!(

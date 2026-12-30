@@ -496,7 +496,15 @@ pub fn compass(deg: f64) -> &'static str {
     super::compass(deg)
 }
 
+/// Echoes smaller than this are summarized as small patches.
+pub const SMALL_KM2: f64 = 10.;
+
 impl Echo {
+    /// Under [`SMALL_KM2`] at the source's grid resolution.
+    pub fn is_small(&self, caps: &Capabilities) -> bool {
+        (self.points as f64) * caps.resolution_km.powi(2) < SMALL_KM2
+    }
+
     /// One line for a list control or a sentence in the broadcast.
     pub fn label(&self, units: Units) -> String {
         let name = match self.intensity {
@@ -665,11 +673,31 @@ pub fn describe(report: &Report, place: &Location, units: Units, twelve: bool) -
             );
         }
         (coverage, false) => {
-            let n = report.echoes.len();
-            s += &format!(
-                "{n} precipitation {} within {radius}. ",
-                if n == 1 { "area" } else { "areas" }
-            );
+            let caps = &report.capabilities;
+            let small = report.echoes.iter().filter(|e| e.is_small(caps)).count();
+            let n = report.echoes.len() - small;
+            let plural = |n: usize, one: &'static str, many: &'static str| {
+                if n == 1 {
+                    one
+                } else {
+                    many
+                }
+            };
+            s += &match (n, small) {
+                (n, 0) => format!(
+                    "{n} precipitation {} within {radius}. ",
+                    plural(n, "area", "areas")
+                ),
+                (0, small) => format!(
+                    "{small} small precipitation {} within {radius}. ",
+                    plural(small, "patch", "patches")
+                ),
+                (n, small) => format!(
+                    "{n} precipitation {} within {radius}, plus {small} small {}. ",
+                    plural(n, "area", "areas"),
+                    plural(small, "patch", "patches")
+                ),
+            };
             let mut told: Vec<PrecipKind> = Vec::new();
             let mut lines = Vec::new();
             for e in &report.echoes {
@@ -836,6 +864,28 @@ mod tests {
             true,
         );
         assert!(text.contains("1 precipitation area within 60 miles"));
+        let mut tiny = echo(PrecipKind::Rain, 30.);
+        tiny.points = 3;
+        let both = describe(
+            &report(
+                Coverage::Full,
+                vec![echo(PrecipKind::Snow, 5.), tiny.clone(), tiny.clone()],
+            ),
+            &place,
+            Units::Imperial,
+            true,
+        );
+        assert!(
+            both.contains("1 precipitation area within 60 miles, plus 2 small patches."),
+            "{both}"
+        );
+        let only = describe(
+            &report(Coverage::Full, vec![tiny]),
+            &place,
+            Units::Imperial,
+            true,
+        );
+        assert!(only.contains("1 small precipitation patch within 60 miles."));
     }
 
     #[test]
