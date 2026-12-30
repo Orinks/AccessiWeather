@@ -155,11 +155,11 @@ impl PrecipKind {
 /// What a rate measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateMeasure {
-    /// Rainfall, millimetres per hour.
+    /// Rainfall, millimeters per hour.
     Rainfall,
-    /// Liquid equivalent of snow or mixed precipitation, millimetres per hour.
+    /// Liquid equivalent of snow or mixed precipitation, millimeters per hour.
     LiquidEquivalent,
-    /// Snow depth, centimetres per hour.
+    /// Snow depth, centimeters per hour.
     SnowDepth,
 }
 
@@ -177,14 +177,14 @@ impl Rate {
     pub fn phrase(&self) -> String {
         match self.measure {
             RateMeasure::Rainfall => {
-                format!("estimated peak rate {:.1} millimetres per hour", self.peak)
+                format!("estimated peak rate {:.1} millimeters per hour", self.peak)
             }
             RateMeasure::LiquidEquivalent => format!(
-                "estimated peak rate {:.1} millimetres per hour liquid equivalent",
+                "estimated peak rate {:.1} millimeters per hour liquid equivalent",
                 self.peak
             ),
             RateMeasure::SnowDepth => format!(
-                "estimated peak rate {:.1} centimetres of snow per hour",
+                "estimated peak rate {:.1} centimeters of snow per hour",
                 self.peak
             ),
         }
@@ -247,6 +247,9 @@ pub struct Echo {
     pub farthest_km: f64,
     /// Grid points or bins in the echo, for detail views.
     pub points: usize,
+    /// Opaque cell ids on the provider's own grid, so a view can find the
+    /// same area again after a refresh by overlap. Empty when unknown.
+    pub footprint: Vec<u32>,
     pub landmark: Option<String>,
     pub rate: Option<Rate>,
     /// Source-assigned class, for example ECCC light, moderate or heavy.
@@ -318,13 +321,20 @@ impl ScanContext<'_> {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
-    /// A binary GET through the shared cache. Cancellation is checked before
-    /// and after the request.
+    /// A binary GET of a file that never changes (a timestamped scan),
+    /// through the shared cache. Cancellation is checked before and after.
     pub fn get(&self, url: &str, limit: usize) -> Result<Arc<Vec<u8>>, Failure> {
+        self.fetch(url, limit, true)
+    }
+    /// A binary GET of a "latest" file, cached only for the cache's TTL.
+    pub fn get_latest(&self, url: &str, limit: usize) -> Result<Arc<Vec<u8>>, Failure> {
+        self.fetch(url, limit, false)
+    }
+    fn fetch(&self, url: &str, limit: usize, immutable: bool) -> Result<Arc<Vec<u8>>, Failure> {
         if self.cancelled() {
             return Err(Failure::Cancelled);
         }
-        let bytes = self.cache.get_or_fetch(url, || {
+        let bytes = self.cache.get_or_fetch(url, immutable, || {
             self.http
                 .get_binary(url, limit)
                 .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
@@ -371,13 +381,14 @@ pub struct ScanCache {
 
 struct Entry {
     url: String,
+    immutable: bool,
     fetched: std::time::Instant,
     bytes: Arc<Vec<u8>>,
 }
 
 impl Default for ScanCache {
     fn default() -> Self {
-        Self::new(12, 24 * 1024 * 1024, Duration::minutes(2))
+        Self::new(16, 48 * 1024 * 1024, Duration::minutes(2))
     }
 }
 
@@ -391,15 +402,18 @@ impl ScanCache {
         }
     }
 
+    /// `immutable` entries are kept until evicted by size or count; others
+    /// expire after the TTL.
     pub fn get_or_fetch(
         &self,
         url: &str,
+        immutable: bool,
         fetch: impl FnOnce() -> Result<Vec<u8>, Failure>,
     ) -> Result<Arc<Vec<u8>>, Failure> {
         let ttl = self.ttl.to_std().unwrap_or_default();
         {
             let mut entries = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            entries.retain(|e| e.fetched.elapsed() < ttl);
+            entries.retain(|e| e.immutable || e.fetched.elapsed() < ttl);
             if let Some(e) = entries.iter().find(|e| e.url == url) {
                 return Ok(e.bytes.clone());
             }
@@ -409,6 +423,7 @@ impl ScanCache {
         if bytes.len() <= self.max_bytes && !entries.iter().any(|e| e.url == url) {
             entries.push_back(Entry {
                 url: url.into(),
+                immutable,
                 fetched: std::time::Instant::now(),
                 bytes: bytes.clone(),
             });
@@ -451,9 +466,9 @@ impl Units {
                 n => format!("about {n} miles"),
             },
             Units::Metric => match km.round() as i64 {
-                0 => "less than a kilometre".into(),
-                1 => "about 1 kilometre".into(),
-                n => format!("about {n} kilometres"),
+                0 => "less than a kilometer".into(),
+                1 => "about 1 kilometer".into(),
+                n => format!("about {n} kilometers"),
             },
         }
     }
@@ -465,7 +480,7 @@ impl Units {
                     (kmh / KM_PER_MILE / 5.).round() * 5.
                 )
             }
-            Units::Metric => format!("about {:.0} kilometres per hour", (kmh / 5.).round() * 5.),
+            Units::Metric => format!("about {:.0} kilometers per hour", (kmh / 5.).round() * 5.),
         }
     }
 }
@@ -518,6 +533,42 @@ impl Echo {
             label += &r.sentence();
         }
         label
+    }
+}
+
+impl Echo {
+    /// Longer text for a details box: label plus extent, source and limits.
+    pub fn details(&self, report: &Report, units: Units) -> String {
+        let caps = &report.capabilities;
+        let mut s = format!(
+            "{}. Grid points in the search area, {}. The farthest is {} away. {} {}, about {:.0} kilometer grid.",
+            self.label(units),
+            self.points,
+            units.distance(self.farthest_km),
+            report.source.name,
+            caps.basis.phrase(),
+            caps.resolution_km
+        );
+        s += match (&self.rate, caps.rate, self.kind) {
+            (Some(r), _, _) if !r.complete => {
+                " Rate is the peak over the covered part of this area at scan time."
+            }
+            (Some(_), _, _) => " Rate is the peak over this area at scan time.",
+            (None, false, _) => " This source gives no precipitation rate.",
+            (None, true, PrecipKind::Snow) => " Snowfall rate unavailable.",
+            (None, true, _) => " Matching precipitation rate unavailable.",
+        };
+        if self.motion.is_none() && self.radial.is_none() {
+            s += if caps.motion {
+                " No reliable motion or arrival estimate."
+            } else {
+                " This source gives no motion."
+            };
+        }
+        if self.points == 1 {
+            s += " A single point may be noise.";
+        }
+        s
     }
 }
 
@@ -685,6 +736,7 @@ mod tests {
             bearing_deg: 90.,
             farthest_km: km + 5.,
             points: 20,
+            footprint: vec![],
             landmark: None,
             rate: None,
             intensity: None,
@@ -717,7 +769,7 @@ mod tests {
             Units::Metric,
             false,
         );
-        assert!(full.contains("No precipitation detected within 97 kilometres"));
+        assert!(full.contains("No precipitation detected within 97 kilometers"));
         assert!(full.starts_with("Archived Test radar scan"));
         assert!(full.contains("radar-derived estimate"));
     }
@@ -771,7 +823,7 @@ mod tests {
         let label = e.label(Units::Metric);
         assert!(
             label
-                .starts_with("Moderate snow, estimated peak rate 1.5 centimetres of snow per hour"),
+                .starts_with("Moderate snow, estimated peak rate 1.5 centimeters of snow per hour"),
             "{label}"
         );
         e.kind = PrecipKind::FreezingRain;
@@ -806,20 +858,32 @@ mod tests {
         let mut calls = 0;
         for _ in 0..3 {
             cache
-                .get_or_fetch("a", || {
+                .get_or_fetch("a", true, || {
                     calls += 1;
                     Ok(vec![1; 4])
                 })
                 .unwrap();
         }
         assert_eq!(calls, 1);
-        cache.get_or_fetch("b", || Ok(vec![2; 4])).unwrap();
-        cache.get_or_fetch("c", || Ok(vec![3; 4])).unwrap();
+        cache.get_or_fetch("b", true, || Ok(vec![2; 4])).unwrap();
+        cache.get_or_fetch("c", true, || Ok(vec![3; 4])).unwrap();
         assert_eq!(cache.len(), 2);
-        cache.get_or_fetch("big", || Ok(vec![0; 11])).unwrap();
+        cache.get_or_fetch("big", true, || Ok(vec![0; 11])).unwrap();
         assert_eq!(cache.len(), 2);
+        let short = ScanCache::new(4, 100, Duration::zero());
+        short.get_or_fetch("latest", false, || Ok(vec![1])).unwrap();
+        short.get_or_fetch("scan", true, || Ok(vec![1])).unwrap();
+        let mut refetched = false;
+        short
+            .get_or_fetch("latest", false, || {
+                refetched = true;
+                Ok(vec![1])
+            })
+            .unwrap();
+        assert!(refetched);
+        short.get_or_fetch("scan", true, || unreachable!()).unwrap();
         assert!(cache
-            .get_or_fetch("err", || Err(Failure::Cancelled))
+            .get_or_fetch("err", true, || Err(Failure::Cancelled))
             .is_err());
     }
 

@@ -178,6 +178,7 @@ fn echo(a: &Area) -> Echo {
         bearing_deg: a.bearing,
         farthest_km: a.farthest * KM_PER_MILE,
         points: a.points,
+        footprint: a.footprint.iter().map(|&i| u32::from(i)).collect(),
         landmark: a.landmark.clone(),
         rate: a.peak_mm_hr.map(|peak| Rate {
             peak,
@@ -239,7 +240,7 @@ fn latest_flag(ctx: &ScanContext<'_>) -> Result<(DateTime<Utc>, Vec<u8>), Failur
         }
         Clock::Live => {
             let first = ctx
-                .get(super::URL, LIMIT)
+                .get_latest(super::URL, LIMIT)
                 .and_then(|b| unpack(&b, Kind::Flag).ok_or_else(bad));
             match first {
                 Ok(found) => Ok(found),
