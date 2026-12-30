@@ -384,9 +384,9 @@ pub fn landmark(place: &Location, km: f64, bearing_deg: f64) -> Option<String> {
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .map(|(d, name, province)| {
             let d = match d.round() as i64 {
-                0 => "less than a kilometre".to_string(),
-                1 => "about 1 kilometre".to_string(),
-                n => format!("about {n} kilometres"),
+                0 => "less than a kilometer".to_string(),
+                1 => "about 1 kilometer".to_string(),
+                n => format!("about {n} kilometers"),
             };
             format!("{d} from {name}, {province}")
         })
@@ -405,6 +405,9 @@ pub struct Area {
     pub rain_complete: bool,
     pub peak_snow_cm_hr: Option<f64>,
     pub snow_complete: bool,
+    /// Cells as ids on a global lattice of the grid's own spacing, stable
+    /// across refreshes for the same place.
+    pub footprint: Vec<u32>,
 }
 
 fn max_intensity(a: Option<Intensity>, b: Option<Intensity>) -> Option<Intensity> {
@@ -512,10 +515,18 @@ pub fn decode(
             rain_complete: true,
             peak_snow_cm_hr: None,
             snow_complete: true,
+            footprint: Vec::new(),
         };
         let mut stack = vec![(start, at)];
         while let Some((i, (lat, lon))) = stack.pop() {
             area.cells += 1;
+            let g = master.georef;
+            let col = ((lon + 180.) / g.dx).floor().max(0.) as u32;
+            let row = ((90. - lat) / g.dy).floor().max(0.) as u32;
+            area.footprint.push(
+                row.saturating_mul((360. / g.dx).ceil() as u32)
+                    .saturating_add(col),
+            );
             let rates = (
                 rain.at(lat, lon),
                 snow.as_ref().and_then(|s| s.at(lat, lon)),
@@ -620,6 +631,7 @@ pub fn to_report(
             bearing_deg: a.bearing_deg,
             farthest_km: a.farthest_km,
             points: a.cells,
+            footprint: a.footprint.clone(),
             landmark: landmark(place, a.nearest_km, a.bearing_deg),
             rate: match a.kind {
                 PrecipKind::Snow => a.peak_snow_cm_hr.map(|peak| Rate {
@@ -794,6 +806,9 @@ mod tests {
         assert!((260.0..280.0).contains(&rain_area.bearing_deg));
         let snow_area = &d.areas[2];
         assert_eq!(snow_area.peak_rain_mm_hr, None, "no rain rate for snow");
+        assert_eq!(snow_area.footprint.len(), snow_area.cells);
+        let again = decode(&rain, Some(&snow), Some(&kind), &p, radius).unwrap();
+        assert_eq!(again.areas[2].footprint, snow_area.footprint, "stable ids");
         assert!((snow_area.peak_snow_cm_hr.unwrap() - 1.8).abs() < 1e-6);
         assert!((49.0..52.0).contains(&snow_area.nearest_km));
 
@@ -805,9 +820,9 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Light freezing rain"), "{text}");
-        assert!(text.contains("about 30 kilometres west"), "{text}");
-        assert!(text.contains("32.5 millimetres per hour"), "{text}");
-        assert!(text.contains("1.8 centimetres of snow per hour"), "{text}");
+        assert!(text.contains("about 30 kilometers west"), "{text}");
+        assert!(text.contains("32.5 millimeters per hour"), "{text}");
+        assert!(text.contains("1.8 centimeters of snow per hour"), "{text}");
         assert!(
             text.contains("Coverage is incomplete") && text.contains("1 very small echo"),
             "{text}"
@@ -861,10 +876,9 @@ mod tests {
     #[test]
     fn landmarks_come_from_the_bundled_canadian_places() {
         let p = toronto();
-        // About 50 km north-northwest of Toronto is about 25 km short of Barrie.
         assert_eq!(
             landmark(&p, 0.5, 0.),
-            Some("about 6 kilometres from Toronto, Ontario".into())
+            Some("about 6 kilometers from Toronto, Ontario".into())
         );
         let barrie = landmark(&p, 80., 340.).unwrap();
         assert!(barrie.ends_with("from Barrie, Ontario"), "{barrie}");
