@@ -986,7 +986,18 @@ pub(super) fn show() {
     };
     let weather = data.clone();
     let name = data.location.name.clone();
-    let place = data.location.clone();
+    let mut place = data.location.clone();
+    // Sample weather is recorded for New York and carries its time zone.
+    // Radar times follow the saved location's own zone when it has one.
+    if let Some(zone) = st
+        .config
+        .current_location
+        .as_ref()
+        .filter(|l| st.offline && l.name == place.name)
+        .and_then(|l| l.timezone.clone())
+    {
+        place.timezone = Some(zone);
+    }
     let mut forecast = script(data, &st.config.settings, chrono::Utc::now());
     let offline = st.offline;
     if offline {

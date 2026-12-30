@@ -342,9 +342,12 @@ impl ScanContext<'_> {
             return Err(Failure::Cancelled);
         }
         let bytes = self.cache.get_or_fetch(url, immutable, || {
-            self.http
-                .get_binary(url, limit)
-                .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
+            self.http.get_binary(url, limit).map_err(|e| {
+                // The URL and transport detail go to the log, not to
+                // text a screen reader reads character by character.
+                tracing::warn!("radar download failed: {e}");
+                Failure::Unavailable("Radar data could not be downloaded.".into())
+            })
         })?;
         if self.cancelled() {
             return Err(Failure::Cancelled);

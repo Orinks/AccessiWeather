@@ -45,9 +45,9 @@ pub(super) fn load(
                 Ok(Some(scan)) => Ok(scan),
                 Ok(None) => Err("Storm tracking unavailable.".into()),
                 Err(aw_providers::http::HttpError::Json { .. }) => {
-                    Err("Storm table invalid or out of date.".into())
+                    Err("Storm tracking data was invalid or out of date.".into())
                 }
-                Err(_) => Err("Storm table request failed.".into()),
+                Err(_) => Err("Storm tracking could not be reached.".into()),
             }
         };
         let precipitation = grid
