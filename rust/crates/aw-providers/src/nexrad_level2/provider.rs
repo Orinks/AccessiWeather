@@ -290,7 +290,12 @@ impl Level2 {
     }
 }
 
-/// The archived volume that started last at or before `at`.
+/// A volume starting this soon after the replay time still counts as the
+/// scan of that moment; its own time is always told.
+const ARCHIVE_SLACK_SECONDS: i64 = 120;
+
+/// The archived volume that started last before `at` plus the slack, so a
+/// replay at an MRMS time pairs with a volume a few seconds later.
 fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<Vec<u8>>, Failure> {
     let mut best: Option<(NaiveDateTime, String)> = None;
     for day in [at, at - Duration::days(1)] {
@@ -312,7 +317,9 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
             let Ok(t) = NaiveDateTime::parse_from_str(stamp, "%Y%m%d_%H%M%S") else {
                 continue;
             };
-            if t.and_utc() <= at && best.as_ref().is_none_or(|b| t > b.0) {
+            if t.and_utc() <= at + Duration::seconds(ARCHIVE_SLACK_SECONDS)
+                && best.as_ref().is_none_or(|b| t > b.0)
+            {
                 best = Some((t, key));
             }
         }
@@ -335,7 +342,7 @@ fn archived(ctx: &ScanContext<'_>, icao: &str, at: DateTime<Utc>) -> Result<Arc<
             .get_or_fetch(&format!("{url}#bytes=0-{len}"), true, || {
                 ctx.http
                     .get_binary_prefix(&url, len)
-                    .map_err(|e| Failure::Unavailable(format!("Radar download failed: {e}")))
+                    .map_err(download_failed)
             })?;
         let done = decode(&bytes, &limits()).is_ok_and(|v| v.has_complete_velocity_sweep());
         if done || bytes.len() < len {
@@ -669,7 +676,7 @@ mod tests {
         let text = describe(&report, &jackson, Units::Imperial, true);
         assert!(
             text.starts_with(
-                "Archived NOAA NEXRAD Doppler radar scan from May 7 at 8:03 PM EDT, not live."
+                "Archived NOAA NEXRAD Doppler radar scan from May 7 at 8:03 PM EDT, 00:03 UTC, not live."
             ),
             "{text}"
         );
@@ -701,6 +708,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn archived_replay_pairs_with_a_volume_starting_seconds_later() {
+        let http = archived_fake();
+        let cache = ScanCache::default();
+        let cancel = AtomicBool::new(false);
+        // Three seconds before the 00:03:03 volume, as with an MRMS time.
+        let at: DateTime<Utc> = "2024-05-08T00:03:00Z".parse().unwrap();
+        let ctx = ScanContext {
+            http: &http,
+            clock: Clock::Archived(at),
+            cancel: &cancel,
+            cache: &cache,
+        };
+        let report = Level2::default()
+            .scan(&ctx, &place("Battle Creek", BATTLE_CREEK_MI))
+            .unwrap();
+        // The scan's own time is what gets told.
+        assert_eq!(report.scanned.format("%H:%M:%S").to_string(), "00:03:44");
     }
 
     #[test]
