@@ -262,7 +262,11 @@ fn precipitation_rows(report: &Report, units: Units) -> Vec<PrecipRow> {
         }
         rows.push(PrecipRow {
             key: RowKey::Area(echo.kind, echo.footprint.clone()),
-            label: echo.label(units),
+            label: if report.radius_km == 0. {
+                echo.point_label(units)
+            } else {
+                echo.label(units)
+            },
             details: echo.details(report, units),
         });
     }

@@ -14,23 +14,16 @@
 //!   intensity class). Range 240 km for Canadian radars and 230 km for US
 //!   radars.
 //! - Every 6 minutes, available about 8 minutes after the valid time.
-//! - GeoMet WCS 2.0.1 returns a GeoTIFF subset of any layer at an exact TIME,
-//!   so one scan here is a few hundred kilobytes, not the whole continent.
-//!   The Datamart keeps the full GeoTIFF files for 30 days, by date.
+//! - GeoMet returned a disabled WCS exception on 2026-12-30. In that case,
+//!   query exact-time WMS numeric point values and dynamic coverage instead.
+//!   The regional GeoTIFF path remains unverified with real ECCC grids.
 //! - Licence: ECCC Data Servers End-use Licence, with attribution
 //!   "Data Source: Environment and Climate Change Canada".
 //!
-//! Not yet verified against a real file, because the ECCC hosts are blocked
-//! from the build container: the GeoTIFF CRS of a WCS response (requested as
-//! EPSG:4326 here), that WCS serves these layers as numeric GeoTIFF, which
-//! value means "no precipitation" in the type product (0 is assumed), the
-//! values of the coverage layers (positive is assumed to mean covered), and
-//! the Datamart directories. Each of those fails safe: an unexpected CRS is
-//! refused, a dry cell counts as covered only where the coverage layer says
-//! so (otherwise coverage is partial), and an unknown type code is treated as
-//! missing rather than dry.
 #[path = "canada/geotiff.rs"]
 mod geotiff;
+#[path = "canada/point.rs"]
+mod point;
 
 use super::shared::{
     freshness, Basis, Capabilities, Clock, Coverage, Echo, Failure, Freshness, Intensity,
@@ -198,8 +191,8 @@ impl RadarProvider for Eccc {
                 Err(_) if back > 0 => break,
                 Err(e) => return Err(e),
             };
-            match scan_at(ctx, place, at, radius_km) {
-                Ok(grids) => return report(place, at, fresh, radius_km, &grids),
+            match scan_at(ctx, place, at, radius_km, fresh) {
+                Ok(result) => return Ok(result),
                 Err(Failure::Cancelled) => return Err(Failure::Cancelled),
                 Err(e) => last = e,
             }
@@ -254,7 +247,8 @@ fn scan_at(
     place: &Location,
     at: DateTime<Utc>,
     radius_km: f64,
-) -> Result<Grids, Failure> {
+    fresh: Freshness,
+) -> Result<Report, Failure> {
     let get = |layer| {
         ctx.get(&wcs_url(layer, at, place, radius_km), SUBSET_LIMIT)
             .map(|b| b.as_ref().clone())
@@ -267,6 +261,12 @@ fn scan_at(
         }
         other => other,
     })?;
+    // GeoMet can return an OGC exception with HTTP 200 for disabled WCS.
+    if rain.starts_with(b"<?xml")
+        && String::from_utf8_lossy(&rain).contains("WCS request not enabled")
+    {
+        return point::scan(ctx, place, at);
+    }
     GeoTiff::parse(&rain).map_err(|e| {
         Failure::Invalid(format!(
             "Environment Canada radar grid could not be read: {e}."
@@ -289,12 +289,18 @@ fn scan_at(
         Err(Failure::Cancelled) => return Err(Failure::Cancelled),
         r => r.ok(),
     };
-    Ok(Grids {
-        rain,
-        snow,
-        kind,
-        coverage,
-    })
+    report(
+        place,
+        at,
+        fresh,
+        radius_km,
+        &Grids {
+            rain,
+            snow,
+            kind,
+            coverage,
+        },
+    )
 }
 
 /// One cell as the source states it.
