@@ -114,16 +114,11 @@ impl RadarProvider for Opera {
             return Err(Failure::OutsideCoverage);
         }
         let now = ctx.clock.now();
-        let missing = OperaError::NotPublished.to_string();
-        let (quantity, newest) = match self.newest(ctx, Quantity::Rate, place, now) {
-            // Only when no rate file exists at all; a network failure would
-            // fail the same way for reflectivity.
-            Err(Failure::Unavailable(why)) if why == missing => (
-                Quantity::Dbzh,
-                self.newest(ctx, Quantity::Dbzh, place, now)?,
-            ),
-            other => (Quantity::Rate, other?),
-        };
+        // RATE is the documented CIRRUS product. A missing file and a network
+        // failure look alike through the shared download, so there is no
+        // reflectivity fallback that could double the requests on a dead link.
+        let quantity = Quantity::Rate;
+        let newest = self.newest(ctx, quantity, place, now)?;
         let caps = capabilities(quantity);
         let fresh = freshness(newest.nominal, ctx.clock, &caps)?;
         let mut scans = vec![newest];
@@ -194,14 +189,13 @@ impl Opera {
         place: &Location,
         at: DateTime<Utc>,
     ) -> Result<Option<Composite>, Failure> {
-        let (mut failure, mut missing) = (None, false);
+        let mut failure = None;
         for base in &self.bases {
             let url = object_url(base, quantity, at);
             let bytes = match ctx.get(&url, DOWNLOAD_LIMIT) {
                 Ok(bytes) => bytes,
                 Err(Failure::Cancelled) => return Err(Failure::Cancelled),
                 Err(e) => {
-                    missing |= is_missing(&e);
                     failure = Some(e);
                     continue;
                 }
@@ -216,17 +210,13 @@ impl Opera {
                 Err(e) => Err(Failure::Invalid(e.to_string())),
             };
         }
-        // Not published yet or already pruned looks the same as a network error
-        // here; the caller walks on to the next slot either way.
+        // Not published yet, already pruned or a network error: the caller
+        // walks on to the next slot, or stops looking for earlier scans.
         match failure {
-            Some(e) if !missing => Err(e),
-            _ => Ok(None),
+            Some(e) => Err(e),
+            None => Ok(None),
         }
     }
-}
-
-fn is_missing(f: &Failure) -> bool {
-    matches!(f, Failure::Unavailable(why) if why.contains("HTTP 404") || why.contains("HTTP 403"))
 }
 
 pub fn reach(lat: f64, lon: f64) -> Reach {

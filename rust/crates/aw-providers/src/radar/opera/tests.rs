@@ -285,10 +285,9 @@ fn network_failure_is_unavailable_not_clear_and_cancel_stops_work() {
     http.down = true;
     let home = place("Amsterdam", AMSTERDAM);
     let err = scan_at(&http, Clock::Archived(t("2026-12-29T18:26:00Z")), &home).unwrap_err();
-    assert!(
-        matches!(err, Failure::Unavailable(ref w) if w.contains("download failed")),
-        "{err:?}"
-    );
+    assert!(matches!(err, Failure::Unavailable(_)), "{err:?}");
+    // Six candidate slots, two copies each, then it gives up.
+    assert_eq!(http.asked.lock().unwrap().len(), 12);
 
     let http = Bucket::new(&[("2026-12-29T18:20:00Z", T1820)]);
     let cancel = AtomicBool::new(true);
