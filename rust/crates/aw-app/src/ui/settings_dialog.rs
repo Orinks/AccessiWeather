@@ -55,6 +55,9 @@ struct SettingsDialog {
     speech_voices: RefCell<Vec<ScheduledVoice>>,
     /// The saved id behind each Output device entry after "System default".
     output_devices: RefCell<Vec<String>>,
+    /// Prevents `wxNotebook::OnSetFocus` from bouncing focus into the first
+    /// page control while `focus_tab_strip` is focusing the tab bar.
+    keeping_tab_focus: Cell<bool>,
 }
 
 const SPEECH_OUTPUTS: [ScheduledSpeechOutput; 3] = [
@@ -142,6 +145,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         speech_preview: RefCell::new(None),
         speech_voices: RefCell::new(Vec::new()),
         output_devices: RefCell::new(Vec::new()),
+        keeping_tab_focus: Cell::new(false),
     });
     d.load_settings();
     d.bind(ok, cancel);
@@ -197,6 +201,16 @@ impl SettingsDialog {
             }
         });
 
+        self.notebook.bind_internal(EventType::SET_FOCUS, {
+            let d = self.clone();
+            move |e: Event| {
+                if d.keeping_tab_focus.get() {
+                    e.skip(false);
+                } else {
+                    e.skip(true);
+                }
+            }
+        });
         self.notebook.on_page_changed({
             let d = self.clone();
             move |_| d.announce_current_tab()
@@ -1538,6 +1552,7 @@ impl SettingsDialog {
     }
 
     fn focus_tab_strip(&self) {
+        self.keeping_tab_focus.set(true);
         #[cfg(target_os = "macos")]
         {
             if !crate::macos::platform::focus_notebook_tabs(self.notebook.get_handle()) {
@@ -1548,6 +1563,7 @@ impl SettingsDialog {
         {
             self.notebook.set_focus();
         }
+        self.keeping_tab_focus.set(false);
     }
 
     #[cfg(target_os = "macos")]
