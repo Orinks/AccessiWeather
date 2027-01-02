@@ -1159,7 +1159,7 @@ happened without looking at the window.
 
 To change or turn off the radio hotkey, open Settings, go to the General tab, and
 edit "NOAA Weather Radio play/stop hotkey". Combine Ctrl, Alt, Shift, and Win
-(or Cmd, Option, Shift, and Control on macOS) with a letter, digit, or function
+(or Cmd, Option, and Shift on macOS) with a letter, digit, or function
 key -- for example Ctrl+Alt+Shift+F9 (macOS: Cmd+Option+Shift+F9). Leave the
 field blank to turn the hotkey off. If another program already owns the
 combination you choose, AccessiWeather tells you so you can pick a different
