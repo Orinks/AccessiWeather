@@ -440,7 +440,17 @@ pub fn resolve_shortcut_binding(value: &str, default: &str) -> Option<ShortcutBi
 pub fn active_window_tray_bindings(
     settings: &AppSettings,
 ) -> Vec<(&'static ShortcutPreference, ShortcutBinding)> {
-    let radio = resolve_shortcut_binding(&settings.noaa_radio_hotkey, DEFAULT_NOAA_RADIO_HOTKEY);
+    let radio_text = normalized_hotkey_setting(&settings.noaa_radio_hotkey);
+    let radio = if radio_text.is_empty() {
+        None
+    } else {
+        parse_shortcut_text(&format_shortcut_for_os(
+            &radio_text,
+            cfg!(target_os = "macos"),
+        ))
+        .ok()
+        .flatten()
+    };
     WINDOW_TRAY_SHORTCUTS
         .iter()
         .filter_map(|pref| {
@@ -714,9 +724,12 @@ mod tests {
                 WindowTrayAction::ReadTrayInfo
             ]
         );
-        // A radio hotkey the shortcut parser rejects (Win) resolves to the
-        // radio default, as in Python.
+        // A valid Win/Cmd radio hotkey does not fall back to the radio default
+        // and therefore does not suppress a window shortcut using the default.
         settings.noaa_radio_hotkey = "Win+Alt+R".into();
+        assert_eq!(active_window_tray_bindings(&settings).len(), 3);
+        // A malformed radio hotkey still falls back to the radio default.
+        settings.noaa_radio_hotkey = "Not+A+Hotkey".into();
         assert_eq!(active_window_tray_bindings(&settings).len(), 2);
     }
 
