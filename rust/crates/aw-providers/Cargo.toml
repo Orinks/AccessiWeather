@@ -19,7 +19,12 @@ reqwest.workspace = true
 url.workspace = true
 deunicode = "1"
 regex = "1"
+flate2 = "1"
+hdf5-reader = { version = "0.13.1", default-features = false }
+png = "0.18"
 sha1 = "0.11"
+# Pure-Rust libbz2 port (default backend); NEXRAD Level II records are bzip2.
+bzip2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = ["Devices_Geolocation", "Foundation"] }

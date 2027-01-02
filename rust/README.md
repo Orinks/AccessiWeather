@@ -23,6 +23,17 @@ NSAccessibility and AT-SPI respectively, like the wxPython edition.
 
 ## Building
 
+On Windows with Cargo 1.100 or later, run these commands in PowerShell from
+`rust/` before a clean build. The pinned ONNX Runtime dependency stages its
+DLLs under the profile's `build` directory. Replace `debug` with `release` for
+a release build. CI and `cargo xtask package` prepare their paths automatically.
+
+```powershell
+$build = Join-Path $PWD 'target/debug/build'
+New-Item -ItemType Directory -Force -Path "$build/examples", "$build/deps" | Out-Null
+$env:PATH = "$build;$env:PATH"
+```
+
 ```bash
 cd rust
 cargo build --release -p accessiweather

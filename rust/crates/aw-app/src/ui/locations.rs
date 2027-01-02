@@ -47,6 +47,8 @@ pub(crate) fn on_location_changed() {
     let Some(selected) = selected_location_name() else {
         return;
     };
+    super::soundscape::stop_playing();
+    super::broadcast::selection_changed(&selected);
     tracing::info!("Location changed to: {selected}");
     window_state(|s| s.alert_lifecycle_labels.clear());
 

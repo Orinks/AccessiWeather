@@ -10,6 +10,8 @@ use super::{commands, locations};
 pub(crate) const ID_PREFERENCES: Id = 5022;
 pub(crate) const ID_REFRESH: Id = 5123;
 
+const ID_SOUNDSCAPE: Id = ID_HIGHEST + 31;
+const ID_STOP_SOUNDSCAPE: Id = ID_HIGHEST + 32;
 pub(crate) const ID_ADD_LOCATION: Id = ID_HIGHEST + 1;
 pub(crate) const ID_EDIT_LOCATION: Id = ID_HIGHEST + 2;
 pub(crate) const ID_REMOVE_LOCATION: Id = ID_HIGHEST + 3;
@@ -33,6 +35,9 @@ pub(crate) const ID_DEBUG_SIMULATE_ALERT: Id = ID_HIGHEST + 20;
 pub(crate) const ID_DEBUG_DIAGNOSTICS: Id = ID_HIGHEST + 21;
 pub(crate) const ID_REPORT_ISSUE: Id = ID_HIGHEST + 22;
 pub(crate) const ID_SCHEDULED_READINGS: Id = ID_HIGHEST + 23;
+const ID_RADAR: Id = ID_HIGHEST + 26;
+const ID_DEBUG_SIMULATE_ALERT_LATER: Id = ID_HIGHEST + 27;
+const ID_BROADCAST: Id = ID_HIGHEST + 25;
 pub(crate) const ID_LOCAL_READINGS: Id = ID_HIGHEST + 24;
 
 pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar {
@@ -107,6 +112,16 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
             "View official readings from the weather stations nearest this location",
         )
         .append_item(
+            ID_RADAR,
+            "Local Ra&dar...",
+            "Explore storms, rain and snow near this location",
+        )
+        .append_item(
+            ID_BROADCAST,
+            "Local &Broadcast...",
+            "Start or return to the background broadcast for one or all saved locations",
+        )
+        .append_item(
             ID_NOAA_RADIO,
             "NOAA Weather &Radio...\tCtrl+N",
             "Listen to NOAA Weather Radio",
@@ -121,6 +136,17 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
     view.check_item(ID_TOGGLE_EVENT_CENTER, true);
 
     let tools = Menu::builder()
+        .append_item(
+            ID_SOUNDSCAPE,
+            "&Weather Soundscape...",
+            "Hear the current weather for one saved location",
+        )
+        .append_item(
+            ID_STOP_SOUNDSCAPE,
+            "S&top Weather Soundscape",
+            "Stop background weather sounds",
+        )
+        .append_separator()
         .append_item(
             ID_SOUNDPACK_MANAGER,
             "&Soundpack Manager...",
@@ -162,6 +188,11 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
                 "Test: &Simulate Alert Change (poll cycle)",
                 "Inject a mock alert into the next event check cycle to test the full polling path",
             )
+            .append_item(
+                ID_DEBUG_SIMULATE_ALERT_LATER,
+                "Test: Simulate Alert Change in &20 seconds",
+                "Inject the same mock alert after 20 seconds, so it can arrive while a dialog is open",
+            )
             .append_separator()
             .append_item(
                 ID_DEBUG_DIAGNOSTICS,
@@ -196,6 +227,12 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
 /// One dispatch point for every menu command.
 pub(crate) fn on_menu(id: Id) {
     match id {
+        ID_SOUNDSCAPE => return super::soundscape::show(),
+        ID_STOP_SOUNDSCAPE => return super::soundscape::stop_playing(),
+        _ => {}
+    }
+    let _hold = super::soundscape::hold_for_menu();
+    match id {
         ID_PREFERENCES => locations::on_settings(),
         ID_EXIT => commands::request_exit(),
         ID_ADD_LOCATION => locations::on_add_location(),
@@ -212,6 +249,8 @@ pub(crate) fn on_menu(id: Id) {
         ID_AIR_QUALITY => commands::on_air_quality(),
         ID_UV_INDEX => commands::on_uv_index(),
         ID_LOCAL_READINGS => commands::on_local_readings(),
+        ID_RADAR => super::local_radar::show(),
+        ID_BROADCAST => super::broadcast::show(),
         ID_NOAA_RADIO => commands::on_noaa_radio(),
         ID_WEATHER_CHAT => commands::on_weather_chat(),
         ID_SOUNDPACK_MANAGER => commands::on_soundpack_manager(),
@@ -221,6 +260,7 @@ pub(crate) fn on_menu(id: Id) {
         ID_DEBUG_DISCUSSION => commands::on_test_discussion_notification(),
         ID_DEBUG_ALERT => commands::on_test_alert_notification(),
         ID_DEBUG_SIMULATE_ALERT => commands::on_debug_simulate_alert(),
+        ID_DEBUG_SIMULATE_ALERT_LATER => super::debug_menu::on_debug_simulate_alert_later(),
         ID_DEBUG_DIAGNOSTICS => commands::on_test_notifications(),
         ID_REPORT_ISSUE => commands::on_report_issue(),
         ID_ABOUT => commands::on_about(),

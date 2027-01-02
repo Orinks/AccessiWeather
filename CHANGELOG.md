@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Press Alt+V then B on desktop to start a continuous Local Broadcast with saved audio settings. Close the controls with Escape to keep listening. Reopen with Alt+V then B to pause or resume with Alt+U or stop with Alt+S. US storm-cell tracking is separate from regional precipitation and movement. All Locations announces the rotation before the first city. Changing the selection stops the previous station. Music starts at 35% unless a level was saved. Press Alt+T for the transcript. Hear changed conditions, alerts, radar and forecast periods as updates arrive. Unchanged reports no longer loop. Play a selected passage on demand. Choose among four instrumental tracks with Alt+B, enable or mute music with Alt+E, and adjust voice and music separately. New urgent warnings interrupt playback.
+- Choose View > Local Radar to explore nearby US storms, motion and possible hail or rotation with the keyboard. In the contiguous US, explore rain and snow near named communities, check estimated rainfall rates and possible movement and timing. Radar descriptions keep full community names such as Traverse City.
+- Local Radar and Local Broadcast now describe radar the same way and compare each NOAA scan with earlier ones automatically.
+- Radar now gives the rain rate at your location, flags areas where NOAA rates radar quality low, and falls back to NOAA's open data mirror.
+- Within range of a US NEXRAD radar, Local Radar and Local Broadcast now say whether precipitation near you moves toward or away from that radar, and how fast.
+- Closing Local Radar or stopping Local Broadcast now cancels a radar download mid-file instead of letting it finish.
+- In Canada, Local Radar and Local Broadcast describe nearby mapped rain and snow within about 20 km, including direction, distance and gaps in coverage. When only a local reading is available, you’ll hear its limits.
+- Local Radar and Local Broadcast now cover most of Europe with EUMETNET OPERA radar, with distance, direction, nearby towns, estimated rate and movement when three quarter-hour scans agree. Arrival estimates are measured from the scan time and may already have passed when you hear them. Both views skip older downloads outside radar coverage, use the same 30-minute expiry for OPERA scans and flag possible radar echoes when precipitation at ground level is uncertain.
 - On iOS, you can now enable Critical Alerts in Settings, Alerts so Extreme and Severe warnings bypass Mute and Focus.
 - In Settings, Alerts, you can now enable rapid air pressure change notifications with your preferred direction, threshold, and time window.
 - In Settings, Data Sources, you can now choose Google Pollen or Atmospore with your own API key for US pollen forecasts.
@@ -17,9 +25,11 @@ All notable changes to this project will be documented in this file.
 - Show unavailable stations in the NOAA Weather Radio finder now lists every weather.gov transmitter, so you can see which covers you, even with no stream.
 - Local Readings can now list the nearest backyard (CWOP) and mesonet stations from NOAA MADIS; turn it on in Settings, Display.
 - NOAA Weather Radio has an Open on Broadcastify button that opens the feed page for 123 transmitters, including ones the app can't play, like Winston-Salem.
+- On desktop, choose Tools > Weather Soundscape to hear current conditions through headphones. Listen to one saved location at a time, or rotate through them, and adjust each sound independently.
 
 ### Fixed
 - Current conditions now keep valid NWS readings when Pirate Weather fails and check nearby stations if the first lacks a temperature.
+- Local Radar now removes expired Doppler readings without a manual refresh and keeps newer observations. Local Broadcast identifies when only Doppler data is available.
 - The NOAA Weather Radio dialog now opens big enough to show Show unavailable stations and every button without resizing.
 - On iOS, VoiceOver no longer lands on dimmed Switch Location, Refresh, Edit, or Clear toolbar buttons when inactive, and now reads UV safety tips and aviation METAR/TAF messages.
 - On iOS, previewing a sound pack in Settings now plays the same alert sample sound as the desktop app.
