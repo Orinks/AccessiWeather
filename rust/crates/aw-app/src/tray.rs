@@ -128,7 +128,7 @@ pub(crate) fn destroy() {
 
 #[cfg(target_os = "macos")]
 fn build_macos_status_menu(debug_mode: bool) -> Menu {
-    let mut menu = Menu::builder()
+    let menu = Menu::builder()
         .append_item(ID_SHOW, "Show AccessiWeather", "")
         .append_item(ID_HIDE, "Hide to Menu Bar", "")
         .append_item(ID_READ_INFO, "Read Weather Info", "")
