@@ -372,7 +372,8 @@ pub(crate) mod platform {
         descriptor: *const BlockDescriptor,
     }
 
-    // Safety: the block has no captured state and its function pointer is Sync.
+    // Safety: the block has no captured state and its pointers are static/immutable.
+    unsafe impl Send for GlobalBlock {}
     unsafe impl Sync for GlobalBlock {}
     unsafe impl Sync for BlockDescriptor {}
 
