@@ -186,14 +186,16 @@ impl AlertPreset {
 /// "Test: Simulate Alert Change (poll cycle)": a fake new tornado warning to
 /// feed through the lightweight poll path.
 pub fn simulated_poll_data(location: Location) -> WeatherData {
+    // Broadcast and toast clients may read only the event or title.
+    const NAME: &str = "Simulated Tornado Warning";
     let mut alert = WeatherAlert::new(
-        "Tornado Warning",
+        NAME,
         "This is a simulated alert injected via the debug menu to test the event polling notification path.",
     );
     alert.severity = "Extreme".into();
     alert.urgency = "Immediate".into();
     alert.certainty = "Observed".into();
-    alert.event = Some("Tornado Warning".into());
+    alert.event = Some(NAME.into());
     alert.headline = Some("DEBUG: Simulated Tornado Warning for testing".into());
     alert.areas = vec!["Test County".into()];
     alert.id = Some("debug-simulate-001".into());
@@ -428,6 +430,16 @@ pub fn run_notification_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulated_poll_is_identifiable_without_the_headline() {
+        let data = simulated_poll_data(Location::new("Test", 40., -90.));
+        let alerts = data.alerts.unwrap();
+        let alert = &alerts.alerts[0];
+        assert_eq!(alert.event.as_deref(), Some("Simulated Tornado Warning"));
+        assert_eq!(alert.title, "Simulated Tornado Warning");
+        assert_eq!(alert.urgency, "Immediate");
+    }
 
     #[test]
     fn preset_data() {
