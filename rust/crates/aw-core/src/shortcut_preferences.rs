@@ -35,12 +35,13 @@ pub const WINDOW_TRAY_SHORTCUTS: [ShortcutPreference; 3] = [
 ];
 
 /// `RESERVED_SHORTCUTS`: in-app keys a window/tray shortcut may not take.
-const RESERVED_SHORTCUTS: [(&str, &str); 19] = [
+const RESERVED_SHORTCUTS: [(&str, &str); 20] = [
     ("Alt+F4", "close the window"),
     ("F2", "edit a location"),
     ("Ctrl+R", "refresh the weather"),
     ("Ctrl+L", "add a location"),
     ("Ctrl+D", "remove a location"),
+    ("Ctrl+F", "open Forecaster Notes"),
     ("Ctrl+H", "open Weather History"),
     ("Ctrl+1", "focus Current Conditions"),
     ("Ctrl+2", "focus Hourly / Near-Term"),
@@ -195,7 +196,7 @@ pub fn normalize_hotkey(combo: &str) -> Result<String, String> {
     for part in modifier_parts {
         let index = match part.to_lowercase().as_str() {
             "ctrl" | "control" => 0,
-            "alt" => 1,
+            "alt" | "option" | "opt" => 1,
             "shift" => 2,
             "win" | "super" | "cmd" | "command" => 3,
             _ => {
@@ -254,5 +255,14 @@ mod tests {
         assert_eq!(py_repr("it's"), "\"it's\"");
         assert_eq!(py_repr("a'b\"c"), "'a\\'b\"c'");
         assert_eq!(py_repr("tab\there\\"), "'tab\\there\\\\'");
+    }
+
+    #[test]
+    fn normalize_hotkey_accepts_option_alias() {
+        assert_eq!(
+            normalize_hotkey("Cmd+Option+Shift+R").unwrap(),
+            "Alt+Shift+Win+R"
+        );
+        assert_eq!(normalize_hotkey("Opt+Cmd+R").unwrap(), "Alt+Win+R");
     }
 }

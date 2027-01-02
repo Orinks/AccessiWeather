@@ -28,6 +28,8 @@ const SHORTCUTS_NOTIFICATION_TITLE: &str = "AccessiWeather shortcuts";
 struct Hotkeys {
     #[cfg(windows)]
     thread: Option<win::HotkeyThread>,
+    #[cfg(target_os = "macos")]
+    mac: Option<crate::macos::platform::HotkeyManager>,
     /// `GlobalHotkeyManager.registered_combo`.
     radio_combo: Option<String>,
     /// `_registered_hotkey_ids`.
@@ -41,7 +43,7 @@ thread_local! {
 
 /// `global_hotkeys.is_supported`.
 pub(crate) fn is_supported() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 fn with_hotkeys<R>(f: impl FnOnce(&mut Hotkeys) -> R) -> Option<R> {
@@ -59,7 +61,16 @@ fn register(id: i32, modifiers: u32, keycode: u32) -> bool {
         })
         .unwrap_or(false)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        with_hotkeys(|h| {
+            h.mac
+                .as_mut()
+                .is_some_and(|m| m.register(id, modifiers, keycode))
+        })
+        .unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (id, modifiers, keycode);
         false
@@ -73,7 +84,13 @@ fn unregister(id: i32) {
             t.unregister(id);
         }
     });
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    with_hotkeys(|h| {
+        if let Some(m) = &mut h.mac {
+            m.unregister(id);
+        }
+    });
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = id;
 }
 
@@ -83,6 +100,8 @@ pub(crate) fn setup() {
     let hotkeys = Hotkeys {
         #[cfg(windows)]
         thread: win::HotkeyThread::spawn(|id| post_to_ui(move || on_hotkey(id))),
+        #[cfg(target_os = "macos")]
+        mac: crate::macos::platform::HotkeyManager::install(|id| post_to_ui(move || on_hotkey(id))),
         ..Default::default()
     };
     HOTKEYS.with(|h| *h.borrow_mut() = Some(hotkeys));
@@ -104,7 +123,7 @@ pub(crate) fn shutdown() {
     HOTKEYS.with(|h| h.borrow_mut().take());
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn on_hotkey(id: i32) {
     if id == RADIO_HOTKEY_ID {
         lifecycle::toggle_noaa_radio();
@@ -134,7 +153,9 @@ fn apply_radio_hotkey(combo: &str) -> bool {
         return true;
     }
     if !is_supported() {
-        tracing::info!("System-wide hotkeys are only supported on Windows; {combo} ignored");
+        tracing::info!(
+            "System-wide hotkeys are only supported on Windows and macOS; {combo} ignored"
+        );
         return false;
     }
     let (modifiers, keycode) = match parse_hotkey(combo) {
@@ -145,7 +166,7 @@ fn apply_radio_hotkey(combo: &str) -> bool {
         }
     };
     if !register(RADIO_HOTKEY_ID, modifiers, keycode) {
-        tracing::warn!("Windows refused global hotkey {combo}; another app likely owns it");
+        tracing::warn!("OS refused global hotkey {combo}; another app likely owns it");
         return false;
     }
     let normalized = normalize_hotkey(combo).unwrap_or_else(|_| combo.to_string());

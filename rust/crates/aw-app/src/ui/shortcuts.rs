@@ -15,6 +15,10 @@ use wxdragon::prelude::{WXK_ESCAPE, WXK_F6};
 pub(crate) enum Shortcut {
     /// Ctrl+R.
     Refresh,
+    /// Ctrl+F (Cmd+F on macOS): Forecaster Notes.
+    Discussion,
+    /// Ctrl+N (Cmd+N on macOS): NOAA Weather Radio.
+    NoaaRadio,
     /// Ctrl+1..Ctrl+5.
     FocusSection(usize),
     /// F6.
@@ -27,6 +31,8 @@ pub(crate) fn match_shortcut(key: i32, ctrl: bool, alt: bool, shift: bool) -> Op
     match (ctrl, alt, shift) {
         (true, false, false) => match u8::try_from(key).ok()? {
             b'R' | b'r' => Some(Shortcut::Refresh),
+            b'F' | b'f' => Some(Shortcut::Discussion),
+            b'N' | b'n' => Some(Shortcut::NoaaRadio),
             n @ b'1'..=b'5' => Some(Shortcut::FocusSection(usize::from(n - b'0'))),
             _ => None,
         },
@@ -48,6 +54,14 @@ mod tests {
         assert_eq!(
             match_shortcut('R' as i32, true, false, false),
             Some(Shortcut::Refresh)
+        );
+        assert_eq!(
+            match_shortcut('F' as i32, true, false, false),
+            Some(Shortcut::Discussion)
+        );
+        assert_eq!(
+            match_shortcut('N' as i32, true, false, false),
+            Some(Shortcut::NoaaRadio)
         );
         assert_eq!(
             match_shortcut('3' as i32, true, false, false),

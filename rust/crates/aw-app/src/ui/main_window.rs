@@ -123,6 +123,13 @@ fn label<W: WxWidget>(parent: &W, text: &str) -> StaticText {
 }
 
 fn button<W: WxWidget>(parent: &W, text: &str) -> Button {
+    // On macOS, wxOSX turns '&' button mnemonics into Cmd+<letter> key
+    // equivalents (e.g. "Forecaster &Notes" steals Cmd+N from NOAA Weather
+    // Radio and "Re&fresh Weather" steals Cmd+F from Forecaster Notes).
+    #[cfg(target_os = "macos")]
+    let owned = text.replace('&', "");
+    #[cfg(target_os = "macos")]
+    let text = owned.as_str();
     Button::builder(parent).with_label(text).build()
 }
 
@@ -380,6 +387,8 @@ fn bind_events(win: &MainWindow) {
         e.skip(false);
         match shortcut {
             Shortcut::Refresh => locations::on_refresh(),
+            Shortcut::Discussion => commands::on_discussion(),
+            Shortcut::NoaaRadio => commands::on_noaa_radio(),
             Shortcut::FocusSection(n) => focus_section_by_number(n),
             Shortcut::CycleSections => cycle_section_focus(),
             Shortcut::Escape => crate::lifecycle::on_escape_pressed(),

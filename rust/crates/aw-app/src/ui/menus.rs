@@ -91,7 +91,7 @@ pub(crate) fn build_menu_bar(update_channel: &str, debug_mode: bool) -> MenuBar 
         )
         .append_item(
             ID_DISCUSSION,
-            "Forecaster &Notes...",
+            "Forecaster &Notes...\tCtrl+F",
             "View forecaster notes and surf or beach conditions",
         )
         .append_item(ID_AVIATION, "&Aviation Weather...", "View aviation weather")

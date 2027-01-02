@@ -18,6 +18,10 @@ All notable changes to this project will be documented in this file.
 - NOAA Weather Radio has an Open on Broadcastify button that opens the feed page for 123 transmitters, including ones the app can't play, like Winston-Salem.
 
 ### Fixed
+- On macOS, minimizing to or starting in the menu bar now hides the app from Cmd+Tab and lets you restore it from the menu bar.
+- On macOS, global hotkeys now work in the background, and Settings and the user manual show Cmd and Option shortcuts instead of Windows keys.
+- Forecaster Notes now uses Ctrl+F (Cmd+F on macOS), leaving Ctrl+N / Cmd+N for NOAA Weather Radio.
+- On macOS, Settings tabs now announce when switched and support Ctrl+Tab, Ctrl+Shift+Tab, and Cmd+1 through Cmd+8.
 - The NOAA Weather Radio dialog now opens big enough to show Show unavailable stations and every button without resizing.
 - On iOS, VoiceOver no longer lands on dimmed Switch Location, Refresh, Edit, or Clear toolbar buttons when inactive, and now reads UV safety tips and aviation METAR/TAF messages.
 - On iOS, previewing a sound pack in Settings now plays the same alert sample sound as the desktop app.

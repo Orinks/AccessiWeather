@@ -195,7 +195,16 @@ fn assert_snapshot(form: &SettingsForm, snap: &Value, label: &str) {
     if let Some(warning) = warning {
         assert!(!boxes.is_empty(), "{label}: expected a hotkey warning");
         for b in boxes {
-            assert_eq!(b["message"].as_str().unwrap(), warning, "{label}");
+            let expected_msg = if cfg!(target_os = "macos") {
+                b["message"]
+                    .as_str()
+                    .unwrap()
+                    .replace("Ctrl, Alt, Shift and Win", "Cmd, Option, and Shift")
+                    .replace("Ctrl+Alt+Shift+R", "Cmd+Option+Shift+R")
+            } else {
+                b["message"].as_str().unwrap().to_string()
+            };
+            assert_eq!(expected_msg, warning, "{label}");
             assert_eq!(b["caption"], "Invalid hotkey", "{label}");
         }
     } else {
@@ -350,11 +359,20 @@ fn shortcut_validation_matches_python() {
         let result = form
             .validate_window_tray_shortcuts()
             .map(|(setting, message)| vec![setting.to_string(), message]);
-        assert_eq!(
-            result,
-            from::<Option<Vec<String>>>(&case["result"]),
-            "{input:?}"
-        );
+        let mut expected = from::<Option<Vec<String>>>(&case["result"]);
+        if cfg!(target_os = "macos") {
+            if let Some(ref mut pair) = expected {
+                if let Some(msg) = pair.get_mut(1) {
+                    *msg = msg
+                        .replace("Ctrl or Alt", "Cmd or Option")
+                        .replace("cannot use Ctrl+S", "cannot use Cmd+S")
+                        .replace("cannot use Alt+F4", "cannot use Option+F4")
+                        .replace("(Ctrl+Alt+R)", "(Cmd+Option+R)")
+                        .replace("(Ctrl+Alt+Q)", "(Cmd+Option+Q)");
+                }
+            }
+        }
+        assert_eq!(result, expected, "{input:?}");
         let fields = vec![
             form.shortcut_show_main_window.clone(),
             form.shortcut_hide_main_window.clone(),

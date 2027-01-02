@@ -221,6 +221,8 @@ pub(crate) fn apply_startup_enabled_setting(
 /// `Show(True)`. Off Windows this also stands in for EVT_SHOW's initial
 /// focus (Windows sees `WM_SHOWWINDOW` for every show, see `watch_frame`).
 pub(crate) fn show_frame(frame: &Frame) {
+    #[cfg(target_os = "macos")]
+    crate::macos::platform::set_activation_policy_regular_and_activate();
     frame.show(true);
     if !cfg!(windows) {
         on_frame_shown();
@@ -239,6 +241,8 @@ fn show_or_minimize_window() {
     };
     let minimize = settings().is_some_and(|s| s.minimize_on_startup);
     if minimize && tray::exists() {
+        #[cfg(target_os = "macos")]
+        crate::macos::platform::set_activation_policy_accessory(true);
         tracing::info!("Window minimized to tray on startup");
         return;
     }
@@ -262,6 +266,8 @@ pub(crate) fn minimize_to_tray() {
     if let Some(frame) = ui::main_frame() {
         frame.iconize(false);
         frame.hide();
+        #[cfg(target_os = "macos")]
+        crate::macos::platform::set_activation_policy_accessory(true);
         tracing::debug!("Window minimized to system tray");
     }
 }

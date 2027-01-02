@@ -829,12 +829,21 @@ impl SettingsForm {
                 tracing::warn!("Rejected invalid NOAA Weather Radio hotkey {typed:?}");
                 (
                     self.state.saved_hotkey.clone(),
-                    Some(format!(
-                        "{} is not a usable hotkey. Use one or more of Ctrl, Alt, Shift and \
-                         Win plus a letter, digit or function key, for example Ctrl+Alt+Shift+R. \
-                         Keeping the previous hotkey.",
-                        py_repr(typed)
-                    )),
+                    Some(if cfg!(target_os = "macos") {
+                        format!(
+                            "{} is not a usable hotkey. Use one or more of Cmd, Option, and \
+                             Shift plus a letter, digit or function key, for example \
+                             Cmd+Option+Shift+R. Keeping the previous hotkey.",
+                            py_repr(typed)
+                        )
+                    } else {
+                        format!(
+                            "{} is not a usable hotkey. Use one or more of Ctrl, Alt, Shift and \
+                             Win plus a letter, digit or function key, for example Ctrl+Alt+Shift+R. \
+                             Keeping the previous hotkey.",
+                            py_repr(typed)
+                        )
+                    }),
                 )
             }
         }
@@ -1039,10 +1048,14 @@ impl SettingsForm {
     /// canonical spelling and returns (setting, message) for the first
     /// problem. The radio hotkey counts as taken.
     pub fn validate_window_tray_shortcuts(&mut self) -> Option<(&'static str, String)> {
+        let mac = cfg!(target_os = "macos");
         let mut seen: Vec<(String, &str)> = Vec::new();
         if let Ok(radio) = normalize_hotkey(&self.noaa_radio_hotkey) {
             if !radio.is_empty() {
-                seen.push((radio, "NOAA Weather Radio hotkey"));
+                seen.push((
+                    aw_core::shortcuts::format_shortcut_for_os(&radio, mac),
+                    "NOAA Weather Radio hotkey",
+                ));
             }
         }
         for preference in WINDOW_TRAY_SHORTCUTS {
@@ -1063,34 +1076,36 @@ impl SettingsForm {
             let parts: Vec<&str> = normalized.split('+').collect();
             let modifiers = &parts[..parts.len() - 1];
             if !modifiers.iter().any(|m| matches!(*m, "Ctrl" | "Alt")) {
+                let required = if mac { "Cmd or Option" } else { "Ctrl or Alt" };
                 return Some((
                     preference.setting_name,
                     format!(
-                        "{} must include Ctrl or Alt to avoid capturing typing keys.",
+                        "{} must include {required} to avoid capturing typing keys.",
                         preference.label
                     ),
                 ));
             }
+            let shown = aw_core::shortcuts::format_shortcut_for_os(&normalized, mac);
             if let Some(used_for) = reserved_shortcut_use(&normalized) {
                 return Some((
                     preference.setting_name,
                     format!(
-                        "{} cannot use {normalized} because that shortcut already {used_for}.",
+                        "{} cannot use {shown} because that shortcut already {used_for}.",
                         preference.label
                     ),
                 ));
             }
-            if let Some((_, existing)) = seen.iter().find(|(combo, _)| *combo == normalized) {
+            if let Some((_, existing)) = seen.iter().find(|(combo, _)| *combo == shown) {
                 return Some((
                     preference.setting_name,
                     format!(
-                        "{} duplicates {existing} ({normalized}). Choose a different shortcut \
+                        "{} duplicates {existing} ({shown}). Choose a different shortcut \
                          or leave one field blank.",
                         preference.label
                     ),
                 ));
             }
-            seen.push((normalized, preference.label));
+            seen.push((shown, preference.label));
         }
         None
     }

@@ -373,10 +373,15 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
     let taskbar_icon_text_format_dialog = button(&general, "Edit tray text format...");
     tray_section.add(&taskbar_icon_text_format_dialog, 0, LRB, 10);
     let hotkey_section = create_section(&general, &sizer, "System-wide hotkey");
+    let radio_hotkey_label = if cfg!(target_os = "macos") {
+        "NOAA Weather Radio play/stop hotkey (for example Cmd+Option+Shift+R, leave blank to turn off):"
+    } else {
+        "NOAA Weather Radio play/stop hotkey (for example Ctrl+Alt+Shift+R, leave blank to turn off):"
+    };
     let (_, noaa_radio_hotkey) = labeled(
         &general,
         &hotkey_section,
-        "NOAA Weather Radio play/stop hotkey (for example Ctrl+Alt+Shift+R, leave blank to turn off):",
+        radio_hotkey_label,
         true,
         8,
         |p| text_ctrl(p, 320, TextCtrlStyle::Default),
@@ -1015,19 +1020,45 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         5,
     );
     let startup_section = create_section(&advanced, &sizer, "Startup and window behavior");
-    let minimize_tray = check(&advanced, "Minimize to the notification area when closing");
+    let minimize_tray = check(
+        &advanced,
+        if cfg!(target_os = "macos") {
+            "Minimize to the menu bar when closing"
+        } else {
+            "Minimize to the notification area when closing"
+        },
+    );
     startup_section.add(&minimize_tray, 0, LRB, 10);
-    let minimize_on_startup = check(&advanced, "Start minimized to the notification area");
+    let minimize_on_startup = check(
+        &advanced,
+        if cfg!(target_os = "macos") {
+            "Start minimized to the menu bar"
+        } else {
+            "Start minimized to the notification area"
+        },
+    );
     startup_section.add(&minimize_on_startup, 0, LRB, 10);
     let startup = check(&advanced, "Launch automatically at startup");
     startup_section.add(&startup, 0, LRB, 10);
     let weather_history = check(&advanced, "Enable weather history comparisons");
     startup_section.add(&weather_history, 0, LRB, 10);
-    let shortcut_section = create_section(&advanced, &sizer, "Window and tray shortcuts");
+    let shortcut_section = create_section(
+        &advanced,
+        &sizer,
+        if cfg!(target_os = "macos") {
+            "Window and menu bar shortcuts"
+        } else {
+            "Window and tray shortcuts"
+        },
+    );
     add_help_text(
         &advanced,
         &shortcut_section,
-        "Combine Ctrl, Alt and Shift with a letter, digit, function key, Tab, Space or Escape. On Windows these also work while AccessiWeather is hidden in the tray.",
+        if cfg!(target_os = "macos") {
+            "Combine Cmd, Option and Shift with a letter, digit, function key, Tab, Space or Escape. These also work while AccessiWeather is hidden in the menu bar."
+        } else {
+            "Combine Ctrl, Alt and Shift with a letter, digit, function key, Tab, Space or Escape. On Windows these also work while AccessiWeather is hidden in the tray."
+        },
         10,
     );
     let shortcut = |label: &str| {
@@ -1036,14 +1067,21 @@ pub(crate) fn build(notebook: &Notebook, sound_pack_names: &[String], portable: 
         })
         .1
     };
-    let shortcut_show_main_window =
-        shortcut("Show the hidden window (for example Ctrl+Alt+Shift+W, leave blank to turn off):");
-    let shortcut_hide_main_window = shortcut(
-        "Hide the window to the tray (for example Ctrl+Alt+Shift+M, leave blank to turn off):",
-    );
-    let shortcut_read_tray_info = shortcut(
-        "Read the current tray information (for example Ctrl+Alt+Shift+I, leave blank to turn off):",
-    );
+    let shortcut_show_main_window = shortcut(if cfg!(target_os = "macos") {
+        "Show the hidden window (for example Cmd+Option+Shift+W, leave blank to turn off):"
+    } else {
+        "Show the hidden window (for example Ctrl+Alt+Shift+W, leave blank to turn off):"
+    });
+    let shortcut_hide_main_window = shortcut(if cfg!(target_os = "macos") {
+        "Hide the window to the menu bar (for example Cmd+Option+Shift+M, leave blank to turn off):"
+    } else {
+        "Hide the window to the tray (for example Ctrl+Alt+Shift+M, leave blank to turn off):"
+    });
+    let shortcut_read_tray_info = shortcut(if cfg!(target_os = "macos") {
+        "Read the current menu bar weather info (for example Cmd+Option+Shift+I, leave blank to turn off):"
+    } else {
+        "Read the current tray information (for example Ctrl+Alt+Shift+I, leave blank to turn off):"
+    });
     let backup_section = create_section(&advanced, &sizer, "Backup and transfer");
     let section_button = |section: &BoxSizer, label: &str| {
         let b = button(&advanced, label);
@@ -1396,7 +1434,11 @@ impl Controls {
         self.taskbar_icon_text_format
             .change_value(&f.taskbar_icon_text_format);
         self.update_taskbar_text_controls_state(f.taskbar_icon_text_enabled);
-        self.noaa_radio_hotkey.change_value(&f.noaa_radio_hotkey);
+        self.noaa_radio_hotkey
+            .change_value(&aw_core::shortcuts::format_shortcut_for_os(
+                &f.noaa_radio_hotkey,
+                cfg!(target_os = "macos"),
+            ));
 
         self.temp_unit.set_selection(f.temp_unit as u32);
         self.wind_speed_unit.set_selection(f.wind_speed_unit as u32);
@@ -1703,12 +1745,22 @@ impl Controls {
     }
 
     pub fn push_shortcuts(&self, f: &SettingsForm) {
+        let mac = cfg!(target_os = "macos");
         self.shortcut_show_main_window
-            .change_value(&f.shortcut_show_main_window);
+            .change_value(&aw_core::shortcuts::format_shortcut_for_os(
+                &f.shortcut_show_main_window,
+                mac,
+            ));
         self.shortcut_hide_main_window
-            .change_value(&f.shortcut_hide_main_window);
+            .change_value(&aw_core::shortcuts::format_shortcut_for_os(
+                &f.shortcut_hide_main_window,
+                mac,
+            ));
         self.shortcut_read_tray_info
-            .change_value(&f.shortcut_read_tray_info);
+            .change_value(&aw_core::shortcuts::format_shortcut_for_os(
+                &f.shortcut_read_tray_info,
+                mac,
+            ));
     }
 
     pub fn shortcut_control(&self, setting_name: &str) -> TextCtrl {

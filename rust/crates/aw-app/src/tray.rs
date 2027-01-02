@@ -30,6 +30,8 @@ const ID_SHOW: Id = ID_HIGHEST + 101;
 const ID_DEBUG_DISCUSSION: Id = ID_HIGHEST + 102;
 const ID_DEBUG_ALERT: Id = ID_HIGHEST + 103;
 const ID_DEBUG_DIAGNOSTICS: Id = ID_HIGHEST + 104;
+const ID_HIDE: Id = ID_HIGHEST + 105;
+const ID_READ_INFO: Id = ID_HIGHEST + 106;
 
 const ICON_SIZES: [(u32, &[u8]); 4] = [
     (16, include_bytes!("../ui/tray_16.rgba")),
@@ -41,6 +43,8 @@ const ICON_SIZES: [(u32, &[u8]); 4] = [
 struct Tray {
     icon: TaskBarIcon,
     bundle: BitmapBundle,
+    #[cfg(target_os = "macos")]
+    _popup_menu: Menu,
 }
 
 thread_local! {
@@ -69,6 +73,11 @@ fn icon_bundle() -> BitmapBundle {
 
 /// `_initialize_tray_icon` / `SystemTrayIcon.__init__`.
 pub(crate) fn initialize(debug_mode: bool) {
+    #[cfg(target_os = "macos")]
+    let icon = TaskBarIcon::builder()
+        .with_icon_type(TaskBarIconType::CustomStatusItem)
+        .build();
+    #[cfg(not(target_os = "macos"))]
     let icon = TaskBarIcon::builder().build();
     let bundle = icon_bundle();
     if !icon.set_icon_bundle(&bundle, DEFAULT_TOOLTIP) {
@@ -79,17 +88,33 @@ pub(crate) fn initialize(debug_mode: bool) {
         return;
     }
     tracing::debug!("System tray icon set successfully");
-    icon.bind_internal(EventType::TASKBAR_LEFT_DOWN, |_| show_main_window());
-    icon.bind_internal(EventType::TASKBAR_LEFT_DCLICK, |_| show_main_window());
-    icon.bind_internal(EventType::TASKBAR_RIGHT_DOWN, move |_| {
-        popup_menu(debug_mode)
-    });
+    #[cfg(target_os = "macos")]
+    let _popup_menu = {
+        let mut menu = build_macos_status_menu(debug_mode);
+        icon.set_popup_menu(&mut menu);
+        menu
+    };
+    #[cfg(not(target_os = "macos"))]
+    {
+        icon.bind_internal(EventType::TASKBAR_LEFT_DOWN, |_| show_main_window());
+        icon.bind_internal(EventType::TASKBAR_LEFT_DCLICK, |_| show_main_window());
+        icon.bind_internal(EventType::TASKBAR_RIGHT_DOWN, move |_| {
+            popup_menu(debug_mode)
+        });
+    }
     icon.on_menu(|e| {
         let id = e.get_id();
         post_to_ui(move || on_menu(id));
     });
     TOOLTIP.with(|t| *t.borrow_mut() = DEFAULT_TOOLTIP.into());
-    TRAY.with(|t| t.set(Some(Box::leak(Box::new(Tray { icon, bundle })))));
+    TRAY.with(|t| {
+        t.set(Some(Box::leak(Box::new(Tray {
+            icon,
+            bundle,
+            #[cfg(target_os = "macos")]
+            _popup_menu,
+        }))))
+    });
     tracing::info!("System tray icon initialized");
 }
 
@@ -101,7 +126,41 @@ pub(crate) fn destroy() {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn build_macos_status_menu(debug_mode: bool) -> Menu {
+    let menu = Menu::builder()
+        .append_item(ID_SHOW, "Show AccessiWeather", "")
+        .append_item(ID_HIDE, "Hide to Menu Bar", "")
+        .append_item(ID_READ_INFO, "Read Weather Info", "")
+        .build();
+    if debug_mode {
+        menu.append_separator();
+        menu.append(
+            ID_DEBUG_DISCUSSION,
+            "Test: Discussion Updated",
+            "",
+            ItemKind::Normal,
+        );
+        menu.append(
+            ID_DEBUG_ALERT,
+            "Test: Alert Notification...",
+            "",
+            ItemKind::Normal,
+        );
+        menu.append(
+            ID_DEBUG_DIAGNOSTICS,
+            "Run Notification Diagnostics",
+            "",
+            ItemKind::Normal,
+        );
+    }
+    menu.append_separator();
+    menu.append(ID_EXIT, "Quit AccessiWeather", "", ItemKind::Normal);
+    menu
+}
+
 /// `_create_popup_menu`.
+#[cfg(not(target_os = "macos"))]
 fn popup_menu(debug_mode: bool) {
     let Some(tray) = tray() else { return };
     let mut menu = Menu::builder()
@@ -125,6 +184,8 @@ fn popup_menu(debug_mode: bool) {
 fn on_menu(id: Id) {
     match id {
         ID_SHOW => show_main_window(),
+        ID_HIDE => hide_main_window(),
+        ID_READ_INFO => announce_tooltip(),
         ID_DEBUG_DISCUSSION => ui::on_test_discussion_notification(),
         ID_DEBUG_ALERT => ui::on_test_alert_notification(),
         ID_DEBUG_DIAGNOSTICS => run_notification_diagnostics(),
@@ -169,7 +230,11 @@ pub(crate) fn show_main_window() {
     #[cfg(windows)]
     lifecycle::win32::restore_to_foreground(frame.get_handle(), true);
     #[cfg(target_os = "macos")]
-    frame.request_user_attention(UserAttentionFlag::Info);
+    {
+        crate::macos::platform::set_activation_policy_regular_and_activate();
+        frame.raise();
+        frame.set_focus();
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         frame.raise();

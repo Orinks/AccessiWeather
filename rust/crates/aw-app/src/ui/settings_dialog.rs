@@ -55,6 +55,9 @@ struct SettingsDialog {
     speech_voices: RefCell<Vec<ScheduledVoice>>,
     /// The saved id behind each Output device entry after "System default".
     output_devices: RefCell<Vec<String>>,
+    /// Prevents `wxNotebook::OnSetFocus` from bouncing focus into the first
+    /// page control while `focus_tab_strip` is focusing the tab bar.
+    keeping_tab_focus: Cell<bool>,
 }
 
 const SPEECH_OUTPUTS: [ScheduledSpeechOutput; 3] = [
@@ -98,6 +101,8 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         );
     }
     let notebook = Notebook::builder(&dialog).build();
+    notebook.set_name("Settings categories");
+    notebook.set_accessibility_label("Settings categories");
     let portable = state.borrow().paths.portable;
     let packs = actions::available_sound_packs(aw_audio::player().soundpacks_dir());
     let pack_names: Vec<String> = packs.iter().map(|p| p.name.clone()).collect();
@@ -140,15 +145,36 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         speech_preview: RefCell::new(None),
         speech_voices: RefCell::new(Vec::new()),
         output_devices: RefCell::new(Vec::new()),
+        keeping_tab_focus: Cell::new(false),
     });
     d.load_settings();
     d.bind(ok, cancel);
     if let Some(index) = tab.and_then(|t| TAB_LABELS.iter().position(|l| *l == t)) {
         d.notebook.set_selection(index);
     }
+    d.focus_tab_strip();
+
+    // wxDialog::ShowModal transfers initial focus to the first child control
+    // on the first page; re-focus the notebook tab bar right after presentation.
+    let focus_timer = Timer::new(&d.dialog);
+    focus_timer.on_tick({
+        let d = d.clone();
+        move |_| d.focus_tab_strip()
+    });
+    focus_timer.start(50, true);
+
+    #[cfg(target_os = "macos")]
+    let _mac_key_monitor =
+        crate::macos::platform::SettingsKeyMonitor::install(d.notebook.get_handle(), {
+            let d = d.clone();
+            move |action| d.handle_tab_key(action)
+        });
 
     DIALOG.with(|slot| *slot.borrow_mut() = Some(d.clone()));
     let saved = d.dialog.show_modal() == ID_OK;
+    focus_timer.stop();
+    #[cfg(target_os = "macos")]
+    drop(_mac_key_monitor);
     d.stop_speech_preview();
     d.use_saved_output_device();
     DIALOG.with(|slot| slot.borrow_mut().take());
@@ -172,6 +198,29 @@ impl SettingsDialog {
             move |e| {
                 e.event.skip(false);
                 d.on_cancel();
+            }
+        });
+
+        self.notebook.bind_internal(EventType::SET_FOCUS, {
+            let d = self.clone();
+            move |e: Event| {
+                if d.keeping_tab_focus.get() {
+                    e.skip(false);
+                } else {
+                    e.skip(true);
+                }
+            }
+        });
+        self.notebook.on_page_changed({
+            let d = self.clone();
+            move |_| d.announce_current_tab()
+        });
+        self.dialog.bind_internal(EventType::CHAR_HOOK, {
+            let d = self.clone();
+            move |e: Event| {
+                if !d.on_char_hook(&e) {
+                    e.skip(true);
+                }
             }
         });
 
@@ -1478,6 +1527,126 @@ impl SettingsDialog {
                 ERROR,
             );
         }
+    }
+
+    fn announce_current_tab(&self) {
+        if let Ok(idx) = usize::try_from(self.notebook.selection()) {
+            if let Some(label) = TAB_LABELS.get(idx) {
+                announce(&format!("{label} tab, {} of {}", idx + 1, TAB_LABELS.len()));
+            }
+        }
+    }
+
+    fn focus_page_first_control(&self, index: usize) {
+        match index {
+            0 => self.c.update_interval.set_focus(),
+            1 => self.c.temp_unit.set_focus(),
+            2 => self.c.enable_alerts.set_focus(),
+            3 => self.c.sound_enabled.set_focus(),
+            4 => self.c.data_source.set_focus(),
+            5 => self.c.ai_provider.set_focus(),
+            6 => self.c.auto_update.set_focus(),
+            7 => self.c.minimize_tray.set_focus(),
+            _ => self.notebook.set_focus(),
+        }
+    }
+
+    fn focus_tab_strip(&self) {
+        self.keeping_tab_focus.set(true);
+        #[cfg(target_os = "macos")]
+        {
+            if !crate::macos::platform::focus_notebook_tabs(self.notebook.get_handle()) {
+                self.notebook.set_focus();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.notebook.set_focus();
+        }
+        self.keeping_tab_focus.set(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_tab_key(&self, action: crate::macos::keymap::SettingsTabKey) {
+        use crate::macos::keymap::SettingsTabKey;
+        let count = TAB_LABELS.len();
+        let current = usize::try_from(self.notebook.selection()).unwrap_or(0);
+        let next = match action {
+            SettingsTabKey::Next => (current + 1) % count,
+            SettingsTabKey::Prev => (current + count - 1) % count,
+            SettingsTabKey::Index(i) => i % count,
+        };
+        self.switch_to_tab(next);
+    }
+
+    fn switch_to_tab(&self, index: usize) {
+        let index = index % TAB_LABELS.len();
+        self.notebook.set_selection(index);
+        self.focus_page_first_control(index);
+        self.announce_current_tab();
+    }
+
+    /// Keyboard tab navigation for Settings (Ctrl+Tab / Ctrl+Shift+Tab on all
+    /// platforms, including physical Control on macOS where wxOSX maps
+    /// `ControlDown()` to Command, plus Cmd+1..8 and Cmd+Shift+[ / ] on macOS).
+    fn on_char_hook(&self, e: &Event) -> bool {
+        const WXK_TAB: i32 = 9;
+        const NS_BACK_TAB: i32 = 25;
+        const WXK_PAGEUP: i32 = 366;
+        const WXK_PAGEDOWN: i32 = 367;
+
+        let Some(key) = e.get_key_code() else {
+            return false;
+        };
+        let count = TAB_LABELS.len();
+        let current = usize::try_from(self.notebook.selection()).unwrap_or(0);
+
+        #[cfg(target_os = "macos")]
+        let ctrl_mod = crate::macos::platform::is_physical_control_down() && !e.cmd_down();
+        #[cfg(not(target_os = "macos"))]
+        let ctrl_mod = e.control_down();
+
+        if ctrl_mod && !e.alt_down() {
+            match key {
+                WXK_TAB | NS_BACK_TAB => {
+                    let next = if e.shift_down() || key == NS_BACK_TAB {
+                        (current + count - 1) % count
+                    } else {
+                        (current + 1) % count
+                    };
+                    self.switch_to_tab(next);
+                    return true;
+                }
+                WXK_PAGEDOWN if !e.shift_down() => {
+                    self.switch_to_tab((current + 1) % count);
+                    return true;
+                }
+                WXK_PAGEUP if !e.shift_down() => {
+                    self.switch_to_tab((current + count - 1) % count);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        if e.cmd_down() && !e.alt_down() {
+            if !e.shift_down() && (b'1' as i32..=b'8' as i32).contains(&key) {
+                let idx = (key - b'1' as i32) as usize;
+                self.switch_to_tab(idx);
+                return true;
+            }
+            if e.shift_down() && matches!(key, 91 | 123) {
+                self.switch_to_tab((current + count - 1) % count);
+                return true;
+            }
+            if e.shift_down() && matches!(key, 93 | 125) {
+                self.switch_to_tab((current + 1) % count);
+                return true;
+            }
+        }
+
+        false
     }
 }
 

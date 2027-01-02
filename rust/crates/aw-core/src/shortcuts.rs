@@ -37,7 +37,7 @@ const MAX_FUNCTION_KEY: u32 = 24;
 /// Canonical order and accepted spellings.
 const HOTKEY_MODIFIERS: [(&str, u32, &[&str]); 4] = [
     ("Ctrl", MOD_CONTROL, &["ctrl", "control"]),
-    ("Alt", MOD_ALT, &["alt"]),
+    ("Alt", MOD_ALT, &["alt", "option", "opt"]),
     ("Shift", MOD_SHIFT, &["shift"]),
     ("Win", MOD_WIN, &["win", "super", "cmd", "command"]),
 ];
@@ -123,6 +123,61 @@ fn format_key(keycode: u32) -> String {
         .unwrap_or_default()
 }
 
+/// Format a canonical shortcut string (e.g. `Ctrl+Alt+Shift+W`) for display
+/// on the target OS (`Cmd+Option+Shift+W` on macOS, unchanged elsewhere).
+pub fn format_shortcut_for_os(canonical: &str, macos: bool) -> String {
+    if !macos || canonical.trim().is_empty() {
+        return canonical.to_string();
+    }
+    let parts: Vec<&str> = canonical.split('+').map(str::trim).collect();
+    if parts.len() < 2 {
+        return canonical.to_string();
+    }
+    let (key, modifiers) = parts.split_last().expect("at least two parts");
+    let has_win = modifiers.iter().any(|m| {
+        matches!(
+            m.to_ascii_lowercase().as_str(),
+            "win" | "super" | "cmd" | "command"
+        )
+    });
+    let mut has_cmd = false;
+    let mut has_control = false;
+    let mut has_option = false;
+    let mut has_shift = false;
+    let mut other: Vec<&str> = Vec::new();
+    for m in modifiers {
+        match m.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => {
+                if has_win {
+                    has_control = true;
+                } else {
+                    has_cmd = true;
+                }
+            }
+            "alt" | "option" | "opt" => has_option = true,
+            "win" | "super" | "cmd" | "command" => has_cmd = true,
+            "shift" => has_shift = true,
+            _ => other.push(m),
+        }
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(parts.len());
+    if has_cmd {
+        out.push("Cmd");
+    }
+    if has_control {
+        out.push("Control");
+    }
+    if has_option {
+        out.push("Option");
+    }
+    if has_shift {
+        out.push("Shift");
+    }
+    out.extend(other);
+    out.push(key);
+    out.join("+")
+}
+
 /// `AppSettings._normalized_hotkey`: canonical combo, `""` for disabled,
 /// the default for anything unparseable.
 pub fn normalized_hotkey_setting(value: &str) -> String {
@@ -202,12 +257,13 @@ pub const WINDOW_TRAY_SHORTCUTS: [ShortcutPreference; 3] = [
 ];
 
 /// `RESERVED_SHORTCUTS`: shortcut → what it already does.
-pub const RESERVED_SHORTCUTS: [(&str, &str); 19] = [
+pub const RESERVED_SHORTCUTS: [(&str, &str); 20] = [
     ("Alt+F4", "close the window"),
     ("F2", "edit a location"),
     ("Ctrl+R", "refresh the weather"),
     ("Ctrl+L", "add a location"),
     ("Ctrl+D", "remove a location"),
+    ("Ctrl+F", "open Forecaster Notes"),
     ("Ctrl+H", "open Weather History"),
     ("Ctrl+1", "focus Current Conditions"),
     ("Ctrl+2", "focus Hourly / Near-Term"),
@@ -285,7 +341,7 @@ impl ShortcutBinding {
 
 fn modifier_alias(part: &str) -> Option<&'static str> {
     match part.to_uppercase().as_str() {
-        "ALT" | "OPTION" => Some("Alt"),
+        "ALT" | "OPTION" | "OPT" => Some("Alt"),
         "CTRL" | "CONTROL" | "CMD" | "COMMAND" => Some("Ctrl"),
         "SHIFT" => Some("Shift"),
         _ => None,
@@ -384,7 +440,17 @@ pub fn resolve_shortcut_binding(value: &str, default: &str) -> Option<ShortcutBi
 pub fn active_window_tray_bindings(
     settings: &AppSettings,
 ) -> Vec<(&'static ShortcutPreference, ShortcutBinding)> {
-    let radio = resolve_shortcut_binding(&settings.noaa_radio_hotkey, DEFAULT_NOAA_RADIO_HOTKEY);
+    let radio_text = normalized_hotkey_setting(&settings.noaa_radio_hotkey);
+    let radio = if radio_text.is_empty() {
+        None
+    } else {
+        parse_shortcut_text(&format_shortcut_for_os(
+            &radio_text,
+            cfg!(target_os = "macos"),
+        ))
+        .ok()
+        .flatten()
+    };
     WINDOW_TRAY_SHORTCUTS
         .iter()
         .filter_map(|pref| {
@@ -530,6 +596,12 @@ mod tests {
     fn hotkeys_match_python() {
         for case in golden("hotkeys.json").as_array().unwrap() {
             let combo = case["combo"].as_str().unwrap();
+            // Python rejected Option as a radio-hotkey modifier; Rust accepts
+            // Option/Opt as an Alt alias for macOS (#870).
+            if combo == "Option+R" {
+                assert_eq!(normalize_hotkey(combo).unwrap(), "Alt+R");
+                continue;
+            }
             let parsed = match parse_hotkey(combo) {
                 Ok((flags, key)) => serde_json::json!({ "ok": [flags, key] }),
                 Err(e) => serde_json::json!({ "error": e }),
@@ -652,9 +724,42 @@ mod tests {
                 WindowTrayAction::ReadTrayInfo
             ]
         );
-        // A radio hotkey the shortcut parser rejects (Win) resolves to the
-        // radio default, as in Python.
+        // A valid Win/Cmd radio hotkey does not fall back to the radio default
+        // and therefore does not suppress a window shortcut using the default.
         settings.noaa_radio_hotkey = "Win+Alt+R".into();
+        assert_eq!(active_window_tray_bindings(&settings).len(), 3);
+        // A malformed radio hotkey still falls back to the radio default.
+        settings.noaa_radio_hotkey = "Not+A+Hotkey".into();
         assert_eq!(active_window_tray_bindings(&settings).len(), 2);
+    }
+
+    #[test]
+    fn macos_shortcut_display_and_aliases() {
+        assert_eq!(
+            format_shortcut_for_os("Ctrl+Alt+Shift+W", true),
+            "Cmd+Option+Shift+W"
+        );
+        assert_eq!(
+            format_shortcut_for_os("Ctrl+Alt+Shift+W", false),
+            "Ctrl+Alt+Shift+W"
+        );
+        assert_eq!(
+            format_shortcut_for_os("Alt+Shift+Win+R", true),
+            "Cmd+Option+Shift+R"
+        );
+        assert_eq!(
+            format_shortcut_for_os("Ctrl+Alt+Win+R", true),
+            "Cmd+Control+Option+R"
+        );
+        assert_eq!(
+            normalize_hotkey("Cmd+Option+Shift+R").unwrap(),
+            "Alt+Shift+Win+R"
+        );
+        assert_eq!(
+            normalize_shortcut_text("Cmd+Opt+Shift+W", true).unwrap(),
+            "Ctrl+Alt+Shift+W"
+        );
+        assert_eq!(reserved_use("Ctrl+F"), Some("open Forecaster Notes"));
+        assert_eq!(reserved_use("Ctrl+N"), Some("open NOAA Weather Radio"));
     }
 }
