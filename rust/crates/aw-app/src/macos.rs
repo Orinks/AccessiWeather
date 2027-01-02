@@ -20,6 +20,62 @@ pub(crate) mod keymap {
     pub(crate) const OPTION_KEY: u32 = 1 << 11;
     pub(crate) const CONTROL_KEY: u32 = 1 << 12;
 
+    /// NSEventModifierFlags bits (AppKit `NSEvent.h`).
+    pub(crate) const NS_MOD_SHIFT: u64 = 1 << 17;
+    pub(crate) const NS_MOD_CONTROL: u64 = 1 << 18;
+    pub(crate) const NS_MOD_OPTION: u64 = 1 << 19;
+    pub(crate) const NS_MOD_COMMAND: u64 = 1 << 20;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum SettingsTabKey {
+        Next,
+        Prev,
+        Index(usize),
+    }
+
+    /// Classify a macOS `NSEvent` key-down (`keyCode` + `modifierFlags`) into a
+    /// Settings dialog tab-navigation command.
+    pub(crate) fn classify_macos_tab_key(key_code: u16, modifiers: u64) -> Option<SettingsTabKey> {
+        let shift = (modifiers & NS_MOD_SHIFT) != 0;
+        let ctrl = (modifiers & NS_MOD_CONTROL) != 0;
+        let opt = (modifiers & NS_MOD_OPTION) != 0;
+        let cmd = (modifiers & NS_MOD_COMMAND) != 0;
+
+        if ctrl && !cmd && !opt {
+            return match key_code {
+                0x30 => Some(if shift {
+                    SettingsTabKey::Prev
+                } else {
+                    SettingsTabKey::Next
+                }), // Tab
+                0x79 if !shift => Some(SettingsTabKey::Next), // PageDown
+                0x74 if !shift => Some(SettingsTabKey::Prev), // PageUp
+                _ => None,
+            };
+        }
+        if cmd && !ctrl && !opt {
+            if !shift {
+                return match key_code {
+                    0x12 => Some(SettingsTabKey::Index(0)), // 1
+                    0x13 => Some(SettingsTabKey::Index(1)), // 2
+                    0x14 => Some(SettingsTabKey::Index(2)), // 3
+                    0x15 => Some(SettingsTabKey::Index(3)), // 4
+                    0x17 => Some(SettingsTabKey::Index(4)), // 5
+                    0x16 => Some(SettingsTabKey::Index(5)), // 6
+                    0x1A => Some(SettingsTabKey::Index(6)), // 7
+                    0x1C => Some(SettingsTabKey::Index(7)), // 8
+                    _ => None,
+                };
+            }
+            return match key_code {
+                0x21 => Some(SettingsTabKey::Prev), // [
+                0x1E => Some(SettingsTabKey::Next), // ]
+                _ => None,
+            };
+        }
+        None
+    }
+
     /// Translate AccessiWeather's `MOD_*` bitmask into Carbon `RegisterEventHotKey`
     /// modifier flags.
     ///
@@ -159,16 +215,48 @@ pub(crate) mod keymap {
                 CONTROL_KEY | CMD_KEY | OPTION_KEY
             );
         }
+
+        #[test]
+        fn classifies_macos_settings_tab_keys() {
+            assert_eq!(
+                classify_macos_tab_key(0x30, NS_MOD_CONTROL),
+                Some(SettingsTabKey::Next)
+            );
+            assert_eq!(
+                classify_macos_tab_key(0x30, NS_MOD_CONTROL | NS_MOD_SHIFT),
+                Some(SettingsTabKey::Prev)
+            );
+            assert_eq!(classify_macos_tab_key(0x30, NS_MOD_COMMAND), None);
+            assert_eq!(
+                classify_macos_tab_key(0x12, NS_MOD_COMMAND),
+                Some(SettingsTabKey::Index(0))
+            );
+            assert_eq!(
+                classify_macos_tab_key(0x1C, NS_MOD_COMMAND),
+                Some(SettingsTabKey::Index(7))
+            );
+            assert_eq!(
+                classify_macos_tab_key(0x21, NS_MOD_COMMAND | NS_MOD_SHIFT),
+                Some(SettingsTabKey::Prev)
+            );
+            assert_eq!(
+                classify_macos_tab_key(0x1E, NS_MOD_COMMAND | NS_MOD_SHIFT),
+                Some(SettingsTabKey::Next)
+            );
+        }
     }
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) mod platform {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::ffi::{c_char, c_void};
     use std::sync::OnceLock;
 
-    use super::keymap::{aw_to_carbon_modifiers, wx_to_macos_keycode};
+    use super::keymap::{
+        aw_to_carbon_modifiers, classify_macos_tab_key, wx_to_macos_keycode, SettingsTabKey,
+    };
 
     // --- AppKit / Objective-C runtime ---
 
@@ -238,6 +326,198 @@ pub(crate) mod platform {
                 std::mem::transmute(objc_msgSend as *const c_void);
             let sel_activate = sel_registerName(c"activateIgnoringOtherApps:".as_ptr());
             activate(app, sel_activate, true);
+        }
+    }
+
+    /// Make the native `NSTabView` (`wxNotebook` handle) the key window's first
+    /// responder so VoiceOver and keyboard focus land on the Settings tab bar.
+    pub(crate) fn focus_notebook_tabs(ns_view: *mut c_void) -> bool {
+        if ns_view.is_null() {
+            return false;
+        }
+        unsafe {
+            let get_window: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const c_void);
+            let win = get_window(ns_view, sel_registerName(c"window".as_ptr()));
+            if win.is_null() {
+                return false;
+            }
+            let make_first: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool =
+                std::mem::transmute(objc_msgSend as *const c_void);
+            make_first(
+                win,
+                sel_registerName(c"makeFirstResponder:".as_ptr()),
+                ns_view,
+            )
+        }
+    }
+
+    // --- Local NSEvent key-down monitor for Settings dialog ---
+
+    const NS_EVENT_MASK_KEY_DOWN: u64 = 1 << 10;
+    const BLOCK_IS_GLOBAL: i32 = 1 << 28;
+
+    #[repr(C)]
+    struct BlockDescriptor {
+        reserved: usize,
+        size: usize,
+    }
+
+    #[repr(C)]
+    struct GlobalBlock {
+        isa: *const c_void,
+        flags: i32,
+        reserved: i32,
+        invoke: unsafe extern "C" fn(*const GlobalBlock, *mut c_void) -> *mut c_void,
+        descriptor: *const BlockDescriptor,
+    }
+
+    // Safety: the block has no captured state and its function pointer is Sync.
+    unsafe impl Sync for GlobalBlock {}
+    unsafe impl Sync for BlockDescriptor {}
+
+    extern "C" {
+        static _NSConcreteGlobalBlock: c_void;
+    }
+
+    static SETTINGS_BLOCK_DESC: BlockDescriptor = BlockDescriptor {
+        reserved: 0,
+        size: std::mem::size_of::<GlobalBlock>(),
+    };
+
+    type TabKeyCallback = Box<dyn Fn(SettingsTabKey)>;
+
+    struct MonitorState {
+        ns_window: usize,
+        callback: TabKeyCallback,
+    }
+
+    thread_local! {
+        static SETTINGS_KEY_STATE: RefCell<Option<MonitorState>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "C" fn settings_key_monitor_invoke(
+        _block: *const GlobalBlock,
+        event: *mut c_void,
+    ) -> *mut c_void {
+        if event.is_null() {
+            return event;
+        }
+        let get_win: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let ev_win = get_win(event, sel_registerName(c"window".as_ptr())) as usize;
+
+        let get_code: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u16 =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let key_code = get_code(event, sel_registerName(c"keyCode".as_ptr()));
+
+        let get_flags: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let flags = get_flags(event, sel_registerName(c"modifierFlags".as_ptr())) as u64;
+
+        let Some(action) = classify_macos_tab_key(key_code, flags) else {
+            return event;
+        };
+
+        let handled = SETTINGS_KEY_STATE.with(|slot| {
+            let borrow = slot.borrow();
+            let Some(state) = borrow.as_ref() else {
+                return false;
+            };
+            if state.ns_window != 0 && ev_win != state.ns_window {
+                return false;
+            }
+            (state.callback)(action);
+            true
+        });
+
+        if handled {
+            std::ptr::null_mut()
+        } else {
+            event
+        }
+    }
+
+    /// Scoped AppKit `NSEvent` local key-down monitor so `Ctrl+Tab`,
+    /// `Ctrl+Shift+Tab`, and `Cmd+1..8` work even when focus is on an
+    /// `NSPopUpButton` (`wxChoice`) that swallows `EVT_CHAR_HOOK`.
+    pub(crate) struct SettingsKeyMonitor {
+        monitor: *mut c_void,
+    }
+
+    impl SettingsKeyMonitor {
+        pub(crate) fn install(
+            notebook_ns_view: *mut c_void,
+            callback: impl Fn(SettingsTabKey) + 'static,
+        ) -> Option<Self> {
+            unsafe {
+                let ns_window = if notebook_ns_view.is_null() {
+                    0
+                } else {
+                    let get_win: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                        std::mem::transmute(objc_msgSend as *const c_void);
+                    get_win(notebook_ns_view, sel_registerName(c"window".as_ptr())) as usize
+                };
+
+                let cls = objc_getClass(c"NSEvent".as_ptr());
+                if cls.is_null() {
+                    return None;
+                }
+
+                // Build a static global block (no captured state, safe to pass
+                // to addLocalMonitorForEventsMatchingMask:handler:).
+                static BLOCK: OnceLock<GlobalBlock> = OnceLock::new();
+                let block = BLOCK.get_or_init(|| GlobalBlock {
+                    isa: std::ptr::addr_of!(_NSConcreteGlobalBlock),
+                    flags: BLOCK_IS_GLOBAL,
+                    reserved: 0,
+                    invoke: settings_key_monitor_invoke,
+                    descriptor: &SETTINGS_BLOCK_DESC,
+                });
+
+                SETTINGS_KEY_STATE.with(|slot| {
+                    *slot.borrow_mut() = Some(MonitorState {
+                        ns_window,
+                        callback: Box::new(callback),
+                    });
+                });
+
+                let add_monitor: unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    u64,
+                    *const GlobalBlock,
+                ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const c_void);
+                let sel =
+                    sel_registerName(c"addLocalMonitorForEventsMatchingMask:handler:".as_ptr());
+                let monitor = add_monitor(cls, sel, NS_EVENT_MASK_KEY_DOWN, block);
+                if monitor.is_null() {
+                    SETTINGS_KEY_STATE.with(|slot| *slot.borrow_mut() = None);
+                    return None;
+                }
+                Some(Self { monitor })
+            }
+        }
+    }
+
+    impl Drop for SettingsKeyMonitor {
+        fn drop(&mut self) {
+            SETTINGS_KEY_STATE.with(|slot| *slot.borrow_mut() = None);
+            if !self.monitor.is_null() {
+                unsafe {
+                    let cls = objc_getClass(c"NSEvent".as_ptr());
+                    if !cls.is_null() {
+                        let remove: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+                            std::mem::transmute(objc_msgSend as *const c_void);
+                        remove(
+                            cls,
+                            sel_registerName(c"removeMonitor:".as_ptr()),
+                            self.monitor,
+                        );
+                    }
+                }
+                self.monitor = std::ptr::null_mut();
+            }
         }
     }
 

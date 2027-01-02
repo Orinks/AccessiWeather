@@ -17,6 +17,13 @@ impl Backend {
         let spawned = std::thread::Builder::new()
             .name("DesktopNotifierWorker".into())
             .spawn(move || {
+                #[cfg(target_os = "macos")]
+                {
+                    // Set the bundle id explicitly before any notification so
+                    // mac-notification-sys never falls back to querying AppleScript
+                    // for an app named "use_default" ("Where is use_default?").
+                    let _ = notify_rust::set_application("net.orinks.accessiweather");
+                }
                 for (title, body, timeout) in rx {
                     let mut n = Notification::new();
                     n.appname(&app_name)
