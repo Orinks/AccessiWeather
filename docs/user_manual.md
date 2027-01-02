@@ -1120,33 +1120,35 @@ If you use Aviation Weather often, the optional AVWX key is only worth adding if
 
 ## 9. Keyboard shortcuts
 
-These shortcuts are available in the current app:
+These shortcuts are available in the main window (on macOS, use Cmd in place of Ctrl and Option in place of Alt):
 
-- F5 or Ctrl+R: Refresh weather
-- Ctrl+L: Add location
+- F5 or Ctrl+R (macOS: Cmd+R): Refresh weather
+- Ctrl+L (macOS: Cmd+L): Add location
 - F2: Edit the selected location
-- Ctrl+D: Remove location
-- Ctrl+S: Open Settings
-- Ctrl+H: Open Weather History
-- Ctrl+E: Explain Weather
-- Ctrl+T: Open Weather Assistant
-- Ctrl+N: Open NOAA Weather Radio
-- Ctrl+Q: Quit
+- Ctrl+D (macOS: Cmd+D): Remove location
+- Ctrl+S (macOS: Cmd+S): Open Settings
+- Ctrl+F (macOS: Cmd+F): Open Forecaster Notes
+- Ctrl+H (macOS: Cmd+H): Open Weather History
+- Ctrl+E (macOS: Cmd+E): Explain Weather
+- Ctrl+T (macOS: Cmd+T): Open Weather Assistant
+- Ctrl+N (macOS: Cmd+N): Open NOAA Weather Radio
+- Ctrl+1 through Ctrl+5 (macOS: Cmd+1 through Cmd+5): Jump to Current Conditions, Hourly, Daily, Alerts, and Event Center
+- F6: Cycle through main sections
+- Escape: Hide the window when minimize-to-tray / menu bar is enabled
+- Ctrl+Q (macOS: Cmd+Q): Quit
+
+In Settings, use Ctrl+Tab / Ctrl+Shift+Tab (or Cmd+1 through Cmd+8 and Cmd+Shift+[ / ] on macOS) to switch between category tabs.
 
 ### System-wide hotkeys
 
-These shortcuts work even when AccessiWeather does not have focus, including
-while it is minimized to the system tray:
+These shortcuts work on Windows and macOS even when AccessiWeather does not have focus, including while it is minimized to the system tray or menu bar:
 
-- Ctrl+Alt+Shift+R: Play or stop NOAA Weather Radio
-- Ctrl+Alt+Shift+W: Show the hidden window
-- Ctrl+Alt+Shift+M: Hide the window to the tray
-- Ctrl+Alt+Shift+I: Read the current tray information
+- Ctrl+Alt+Shift+R (macOS: Cmd+Option+Shift+R): Play or stop NOAA Weather Radio
+- Ctrl+Alt+Shift+W (macOS: Cmd+Option+Shift+W): Show the hidden window
+- Ctrl+Alt+Shift+M (macOS: Cmd+Option+Shift+M): Hide the window to the tray or menu bar
+- Ctrl+Alt+Shift+I (macOS: Cmd+Option+Shift+I): Read the current tray or menu bar weather information
 
-None of them use plain Ctrl+Shift, so they stay out of the way of your
-browser, your screen reader and Windows' own keyboard-layout switch. Change
-the window and tray hotkeys on the Advanced tab in Settings; the radio hotkey
-lives on the General tab.
+None of them use plain Ctrl+Shift or Cmd+Shift, so they stay out of the way of your browser, screen reader, and OS shortcuts. Change the window and tray/menu bar hotkeys on the Advanced tab in Settings; the radio hotkey lives on the General tab.
 
 Playing resumes the last station you listened to, or the station the alert
 auto-tune last started. If you have never played one, favorite a station or
@@ -1155,14 +1157,13 @@ play it once from the NOAA Weather Radio dialog first.
 Every press announces its result as a desktop notification, so you know what
 happened without looking at the window.
 
-To change or turn off this hotkey, open Settings, go to the General tab, and
+To change or turn off the radio hotkey, open Settings, go to the General tab, and
 edit "NOAA Weather Radio play/stop hotkey". Combine Ctrl, Alt, Shift, and Win
-with a letter, digit, or function key -- for example Ctrl+Alt+Shift+F9. Leave the
+(or Cmd, Option, Shift, and Control on macOS) with a letter, digit, or function
+key -- for example Ctrl+Alt+Shift+F9 (macOS: Cmd+Option+Shift+F9). Leave the
 field blank to turn the hotkey off. If another program already owns the
 combination you choose, AccessiWeather tells you so you can pick a different
 one.
-
-These hotkeys are Windows-only.
 
 ## 10. Troubleshooting
 

@@ -829,12 +829,21 @@ impl SettingsForm {
                 tracing::warn!("Rejected invalid NOAA Weather Radio hotkey {typed:?}");
                 (
                     self.state.saved_hotkey.clone(),
-                    Some(format!(
-                        "{} is not a usable hotkey. Use one or more of Ctrl, Alt, Shift and \
-                         Win plus a letter, digit or function key, for example Ctrl+Alt+Shift+R. \
-                         Keeping the previous hotkey.",
-                        py_repr(typed)
-                    )),
+                    Some(if cfg!(target_os = "macos") {
+                        format!(
+                            "{} is not a usable hotkey. Use one or more of Cmd, Option, Shift and \
+                             Control plus a letter, digit or function key, for example \
+                             Cmd+Option+Shift+R. Keeping the previous hotkey.",
+                            py_repr(typed)
+                        )
+                    } else {
+                        format!(
+                            "{} is not a usable hotkey. Use one or more of Ctrl, Alt, Shift and \
+                             Win plus a letter, digit or function key, for example Ctrl+Alt+Shift+R. \
+                             Keeping the previous hotkey.",
+                            py_repr(typed)
+                        )
+                    }),
                 )
             }
         }
@@ -1063,19 +1072,28 @@ impl SettingsForm {
             let parts: Vec<&str> = normalized.split('+').collect();
             let modifiers = &parts[..parts.len() - 1];
             if !modifiers.iter().any(|m| matches!(*m, "Ctrl" | "Alt")) {
+                let required = if cfg!(target_os = "macos") {
+                    "Cmd or Option"
+                } else {
+                    "Ctrl or Alt"
+                };
                 return Some((
                     preference.setting_name,
                     format!(
-                        "{} must include Ctrl or Alt to avoid capturing typing keys.",
+                        "{} must include {required} to avoid capturing typing keys.",
                         preference.label
                     ),
                 ));
             }
             if let Some(used_for) = reserved_shortcut_use(&normalized) {
+                let shown = aw_core::shortcuts::format_shortcut_for_os(
+                    &normalized,
+                    cfg!(target_os = "macos"),
+                );
                 return Some((
                     preference.setting_name,
                     format!(
-                        "{} cannot use {normalized} because that shortcut already {used_for}.",
+                        "{} cannot use {shown} because that shortcut already {used_for}.",
                         preference.label
                     ),
                 ));

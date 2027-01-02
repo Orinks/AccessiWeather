@@ -98,6 +98,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
         );
     }
     let notebook = Notebook::builder(&dialog).build();
+    notebook.set_name("Settings categories");
     let portable = state.borrow().paths.portable;
     let packs = actions::available_sound_packs(aw_audio::player().soundpacks_dir());
     let pack_names: Vec<String> = packs.iter().map(|p| p.name.clone()).collect();
@@ -146,6 +147,7 @@ pub(crate) fn show_settings_dialog(parent: &Frame, state: &Shared, tab: Option<&
     if let Some(index) = tab.and_then(|t| TAB_LABELS.iter().position(|l| *l == t)) {
         d.notebook.set_selection(index);
     }
+    d.notebook.set_focus();
 
     DIALOG.with(|slot| *slot.borrow_mut() = Some(d.clone()));
     let saved = d.dialog.show_modal() == ID_OK;
@@ -172,6 +174,19 @@ impl SettingsDialog {
             move |e| {
                 e.event.skip(false);
                 d.on_cancel();
+            }
+        });
+
+        self.notebook.on_page_changed({
+            let d = self.clone();
+            move |_| d.announce_current_tab()
+        });
+        self.dialog.bind_internal(EventType::CHAR_HOOK, {
+            let d = self.clone();
+            move |e: Event| {
+                if !d.on_char_hook(&e) {
+                    e.skip(true);
+                }
             }
         });
 
@@ -1478,6 +1493,97 @@ impl SettingsDialog {
                 ERROR,
             );
         }
+    }
+
+    fn announce_current_tab(&self) {
+        if let Ok(idx) = usize::try_from(self.notebook.selection()) {
+            if let Some(label) = TAB_LABELS.get(idx) {
+                announce(&format!("{label} tab, {} of {}", idx + 1, TAB_LABELS.len()));
+            }
+        }
+    }
+
+    fn focus_page_first_control(&self, index: usize) {
+        match index {
+            0 => self.c.update_interval.set_focus(),
+            1 => self.c.temp_unit.set_focus(),
+            2 => self.c.enable_alerts.set_focus(),
+            3 => self.c.sound_enabled.set_focus(),
+            4 => self.c.data_source.set_focus(),
+            5 => self.c.ai_provider.set_focus(),
+            6 => self.c.auto_update.set_focus(),
+            7 => self.c.minimize_tray.set_focus(),
+            _ => self.notebook.set_focus(),
+        }
+    }
+
+    fn switch_to_tab(&self, index: usize) {
+        let index = index % TAB_LABELS.len();
+        self.notebook.set_selection(index);
+        self.focus_page_first_control(index);
+        self.announce_current_tab();
+    }
+
+    /// Keyboard tab navigation for Settings (Ctrl+Tab / Ctrl+Shift+Tab on all
+    /// platforms, including physical Control on macOS where wxOSX maps
+    /// `ControlDown()` to Command, plus Cmd+1..8 and Cmd+Shift+[ / ] on macOS).
+    fn on_char_hook(&self, e: &Event) -> bool {
+        const WXK_TAB: i32 = 9;
+        const WXK_PAGEUP: i32 = 366;
+        const WXK_PAGEDOWN: i32 = 367;
+
+        let Some(key) = e.get_key_code() else {
+            return false;
+        };
+        let count = TAB_LABELS.len();
+        let current = usize::try_from(self.notebook.selection()).unwrap_or(0);
+
+        #[cfg(target_os = "macos")]
+        let ctrl_mod = crate::macos::platform::is_physical_control_down() && !e.cmd_down();
+        #[cfg(not(target_os = "macos"))]
+        let ctrl_mod = e.control_down();
+
+        if ctrl_mod && !e.alt_down() {
+            match key {
+                WXK_TAB => {
+                    let next = if e.shift_down() {
+                        (current + count - 1) % count
+                    } else {
+                        (current + 1) % count
+                    };
+                    self.switch_to_tab(next);
+                    return true;
+                }
+                WXK_PAGEDOWN if !e.shift_down() => {
+                    self.switch_to_tab((current + 1) % count);
+                    return true;
+                }
+                WXK_PAGEUP if !e.shift_down() => {
+                    self.switch_to_tab((current + count - 1) % count);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        if e.cmd_down() && !e.alt_down() {
+            if !e.shift_down() && (b'1' as i32..=b'8' as i32).contains(&key) {
+                let idx = (key - b'1' as i32) as usize;
+                self.switch_to_tab(idx);
+                return true;
+            }
+            if e.shift_down() && matches!(key, 91 | 123) {
+                self.switch_to_tab((current + count - 1) % count);
+                return true;
+            }
+            if e.shift_down() && matches!(key, 93 | 125) {
+                self.switch_to_tab((current + 1) % count);
+                return true;
+            }
+        }
+
+        false
     }
 }
 

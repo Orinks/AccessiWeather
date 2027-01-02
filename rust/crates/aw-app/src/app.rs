@@ -251,7 +251,16 @@ pub fn run(args: Args) -> Result<(), AppError> {
     if let Some(tag) = &args.fake_nightly {
         tracing::info!("Using fake nightly tag for testing: {tag}");
     }
-    wxdragon::main(move |_app| {
+    wxdragon::main(move |app| {
+        #[cfg(target_os = "macos")]
+        {
+            use wxdragon::AppEvents;
+            app.on_reopen_app(|| {
+                crate::tray::show_main_window();
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
         let Some(state) = with_state() else { return };
         if !smoke {
             crate::screen_reader::init();

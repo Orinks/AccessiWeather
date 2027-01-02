@@ -35,12 +35,13 @@ pub const WINDOW_TRAY_SHORTCUTS: [ShortcutPreference; 3] = [
 ];
 
 /// `RESERVED_SHORTCUTS`: in-app keys a window/tray shortcut may not take.
-const RESERVED_SHORTCUTS: [(&str, &str); 19] = [
+const RESERVED_SHORTCUTS: [(&str, &str); 20] = [
     ("Alt+F4", "close the window"),
     ("F2", "edit a location"),
     ("Ctrl+R", "refresh the weather"),
     ("Ctrl+L", "add a location"),
     ("Ctrl+D", "remove a location"),
+    ("Ctrl+F", "open Forecaster Notes"),
     ("Ctrl+H", "open Weather History"),
     ("Ctrl+1", "focus Current Conditions"),
     ("Ctrl+2", "focus Hourly / Near-Term"),

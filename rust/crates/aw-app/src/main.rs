@@ -9,6 +9,7 @@ mod cli;
 mod fixtures;
 mod hotkeys;
 mod lifecycle;
+mod macos;
 mod portable_keys;
 mod radio;
 mod screen_reader;
