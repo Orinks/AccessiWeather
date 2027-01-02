@@ -713,6 +713,7 @@ impl AddLocationDialog {
         }
         let mut location = Location::new(name.clone(), selected.latitude, selected.longitude);
         location.country_code = selected.country_code;
+        location.timezone = selected.timezone;
         location.marine_mode = self.marine_mode_checkbox.is_checked();
         let search_country = search_country_to_save(
             &self.saved_search_country,
@@ -750,6 +751,7 @@ pub(crate) struct EditLocationResult {
     pub latitude: f64,
     pub longitude: f64,
     pub country_code: Option<String>,
+    pub timezone: Option<String>,
     pub marine_mode: bool,
 }
 
@@ -1137,6 +1139,7 @@ impl EditLocationDialog {
             latitude: source.latitude,
             longitude: source.longitude,
             country_code: source.country_code.clone(),
+            timezone: source.timezone.clone(),
             marine_mode: self.marine_checkbox.is_checked(),
         }
     }

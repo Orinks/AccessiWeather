@@ -794,6 +794,15 @@ impl AppConfig {
         true
     }
 
+    /// Save the time zone a location search returned for a saved place.
+    pub fn set_location_timezone(&mut self, name: &str, timezone: String) {
+        for location in self.locations.iter_mut().chain(&mut self.current_location) {
+            if location.name == name {
+                location.timezone = Some(timezone.clone());
+            }
+        }
+    }
+
     /// `LocationOperations.remove_location`: the first remaining location
     /// becomes current when the current one is removed.
     pub fn remove_location(&mut self, name: &str) -> bool {
@@ -1100,6 +1109,24 @@ mod tests {
             out["settings"]["scheduled_readings"][0]["location"],
             "Cabin"
         );
+    }
+
+    #[test]
+    fn moving_a_location_can_save_the_new_time_zone() {
+        let mut cfg = AppConfig::default();
+        let mut home = Location::new("Home", 43.65, -79.38);
+        home.timezone = Some("America/Toronto".into());
+        assert!(cfg.add_location(home));
+        assert!(cfg.add_location(Location::new("Work", 41.0, -74.0)));
+        assert!(cfg.update_location_details("Home", 52.37, 4.89, None, false, None));
+        assert_eq!(cfg.locations[0].timezone, None);
+        cfg.set_location_timezone("Home", "Europe/Amsterdam".into());
+        assert_eq!(
+            cfg.locations[0].timezone.as_deref(),
+            Some("Europe/Amsterdam")
+        );
+        assert_eq!(cfg.current_location.as_ref(), cfg.locations.first());
+        assert_eq!(cfg.locations[1].timezone, None);
     }
 
     #[test]

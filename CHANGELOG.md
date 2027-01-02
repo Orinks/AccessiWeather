@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - On desktop, choose Tools > Weather Soundscape to hear current conditions through headphones. Listen to one saved location at a time, or rotate through them, and adjust each sound independently.
 
 ### Fixed
+- Local Broadcast now gives local time instead of UTC for places you add by name outside the US. For places already saved, search again in Edit Location.
 - Current conditions now keep valid NWS readings when Pirate Weather fails and check nearby stations if the first lacks a temperature.
 - Local Radar now removes expired Doppler readings without a manual refresh and keeps newer observations. Local Broadcast identifies when only Doppler data is available.
 - The NOAA Weather Radio dialog now opens big enough to show Show unavailable stations and every button without resizing.

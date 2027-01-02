@@ -230,6 +230,7 @@ impl<'a> LocationManager<'a> {
                     let mut location = Location::new(name, r.latitude, r.longitude);
                     // Python keeps "" rather than None for a missing code here.
                     location.country_code = Some(r.country_code.to_uppercase());
+                    location.timezone = Some(r.timezone).filter(|tz| !tz.is_empty());
                     LocationSearchResult {
                         location,
                         region: r.admin1.unwrap_or_default(),
@@ -616,6 +617,7 @@ pub fn parse_geocoding_result(data: &Value) -> Location {
         py::as_float(data.get("longitude")).unwrap_or(0.0),
     );
     location.country_code = (!country_code.is_empty()).then(|| country_code.to_uppercase());
+    location.timezone = Some(text("timezone")).filter(|tz| !tz.is_empty());
     location
 }
 
@@ -664,6 +666,20 @@ mod tests {
             .request_log()
             .iter()
             .all(|url| !url.starts_with(GEOCODING_BASE_URL)));
+    }
+
+    #[test]
+    fn place_searches_keep_the_time_zone() {
+        let data = json!({"results": [
+            {"name": "Toronto", "admin1": "Ontario", "country": "Canada", "country_code": "CA",
+             "latitude": 43.70643, "longitude": -79.39864, "timezone": "America/Toronto"},
+            {"name": "Elsewhere", "latitude": 1.0, "longitude": 2.0, "timezone": ""}]});
+        let http = FixtureClient::new().with(GEOCODING_BASE_URL, data);
+        let found = LocationManager::new(&http)
+            .search_locations("Toronto", 5)
+            .unwrap();
+        assert_eq!(found[0].timezone.as_deref(), Some("America/Toronto"));
+        assert_eq!(found[1].timezone, None);
     }
 
     #[test]

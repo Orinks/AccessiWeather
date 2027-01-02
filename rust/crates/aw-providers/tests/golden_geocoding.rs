@@ -50,7 +50,9 @@ fn location_search_matches_python() {
             "{name}: error"
         );
         if let Ok(found) = result {
-            assert_matches(&case["output"], &to_value(found).unwrap(), &name, &[]);
+            // Python dropped the time zone the search returns.
+            let ignore = ["timezone"];
+            assert_matches(&case["output"], &to_value(found).unwrap(), &name, &ignore);
         }
     }
 }

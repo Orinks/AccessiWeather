@@ -123,14 +123,19 @@ pub(crate) fn on_edit_location() {
     };
     let updated = {
         let mut st = state.borrow_mut();
-        st.config.update_location_details(
+        let updated = st.config.update_location_details(
             &selected,
             edit.latitude,
             edit.longitude,
             edit.country_code,
             edit.marine_mode,
             Some(&edit.display_name),
-        ) && save(&st).is_ok()
+        );
+        if let (true, Some(timezone)) = (updated, edit.timezone) {
+            st.config
+                .set_location_timezone(&edit.display_name, timezone);
+        }
+        updated && save(&st).is_ok()
     };
     if updated {
         mw::populate_locations();
