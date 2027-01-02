@@ -553,6 +553,12 @@ fn pre_warm_counts_locations_with_data() {
         2
     );
     assert_eq!(client.pre_warm_batch(&[]), 0);
+    for location in [us(), Location::new("Paris", 48.85, 2.35).with_country("FR")] {
+        assert_eq!(
+            client.current_snapshot(&location).unwrap().1.temperature_f,
+            Some(70.0)
+        );
+    }
 }
 
 #[test]
@@ -580,6 +586,7 @@ fn cached_weather_and_force_refresh_invalidation() {
     assert_eq!(cached.current.unwrap().temperature_f, Some(72.0));
     let fallback = client.get_weather_data(&location, false);
     assert_eq!(fallback.stale_reason.as_deref(), Some("Cached data"));
+    assert!(client.current_snapshot(&location).is_none());
     // ...but a forced refresh drops the entry first.
     let forced = client.get_weather_data(&location, true);
     assert_eq!(
@@ -763,4 +770,60 @@ fn air_quality_poll_needs_air_quality_on() {
     );
     assert!(client.get_air_quality_poll(&us()).is_none());
     assert!(fakes.log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn current_snapshot_excludes_stale_incomplete_and_unrelated_observations() {
+    let now = Utc::now();
+    let client = WeatherClient::new(
+        sources(&fakes_with(json!({})), false, false),
+        AppSettings::default(),
+        "auto",
+        None,
+    )
+    .with_clock(Arc::new(move || now));
+    let location = us();
+    let live = WeatherData {
+        current: Some(CurrentConditions {
+            condition: Some("Rain".into()),
+            ..Default::default()
+        }),
+        ..WeatherData::new(location.clone())
+    };
+    assert!(client.current_snapshot(&location).is_none());
+    client.remember_weather_data(&live);
+    let (when, observation) = client.current_snapshot(&location).unwrap();
+    assert_eq!(when, now);
+    assert_eq!(observation.condition.as_deref(), Some("Rain"));
+    let mut other = location.clone();
+    other.name.push_str(" renamed");
+    assert!(client.current_snapshot(&other).is_none());
+    let mut moved = location.clone();
+    moved.latitude += 0.000001;
+    assert!(client.current_snapshot(&moved).is_none());
+    for invalid in [
+        WeatherData {
+            stale: true,
+            ..live.clone()
+        },
+        WeatherData {
+            stale_since: Some(now.fixed_offset()),
+            ..live.clone()
+        },
+        WeatherData {
+            stale_reason: Some("Backfilled".into()),
+            ..live.clone()
+        },
+        WeatherData {
+            incomplete_sections: ["current".into()].into(),
+            ..live.clone()
+        },
+        WeatherData {
+            current: None,
+            ..live
+        },
+    ] {
+        client.remember_weather_data(&invalid);
+        assert!(client.current_snapshot(&location).is_none());
+    }
 }

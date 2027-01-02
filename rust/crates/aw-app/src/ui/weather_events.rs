@@ -516,6 +516,7 @@ struct AppSinks;
 
 impl Sinks for AppSinks {
     fn toast(&mut self, toast: &Toast) {
+        aw_audio::soundscape::quiet_for(std::time::Duration::from_secs(8));
         if !crate::lifecycle::with_notifier(|n| n.send(toast)) {
             tracing::warn!(
                 "[notify] notifier.send_notification returned False: {:?}",
@@ -535,6 +536,7 @@ impl Sinks for AppSinks {
     }
 
     fn popup(&mut self, popup: Popup) {
+        aw_audio::soundscape::quiet_for(std::time::Duration::from_secs(8));
         // `wx.CallAfter`: the dialogs are modal.
         post_to_ui(move || match popup {
             Popup::Details(alert) => super::show_alert_details(&alert),
@@ -563,6 +565,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             location_name,
             play_refresh_sound,
         } => {
+            super::broadcast::weather_update(weather_data, true);
             tracing::debug!("Weather shown for {location_name}");
             invalidate_cached_discussion(&app.products, weather_data);
             let products = CachedTextProducts::peek(&app.products, app.location.as_ref());
@@ -579,6 +582,7 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             });
         }
         WeatherUpdate::EventPoll { weather_data } => {
+            super::broadcast::weather_update(weather_data, false);
             invalidate_cached_discussion(&app.products, weather_data);
             with_notifications(&app, |n| {
                 n.event_poll(
@@ -591,6 +595,9 @@ pub(crate) fn weather_updated(update: WeatherUpdate<'_>) {
             });
         }
         WeatherUpdate::OtherLocationsPoll { polls } => {
+            for poll in polls {
+                super::broadcast::weather_update(poll, false);
+            }
             with_notifications(&app, |n| {
                 n.other_locations_poll(&mut AppSinks, polls, Utc::now())
             });

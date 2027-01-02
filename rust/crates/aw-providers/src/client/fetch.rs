@@ -81,10 +81,8 @@ impl WeatherClient {
             .and_then(|c| c.load(location, true, self.now()))
         {
             tracing::info!("Using cached weather data for {}", location.name);
-            self.remember_weather_data(&cached);
             return cached;
         }
-        self.remember_weather_data(&weather);
         weather
     }
 

@@ -117,6 +117,17 @@ To refresh the selected location immediately:
 - choose View > Refresh
 - use the Refresh button in the main window
 
+### Listen to the weather
+
+1. Select a saved location and choose **Tools > Weather Soundscape**. With **All Locations** selected, use the **Soundscape location** list to choose one place. To hear each saved place in turn, check **Rotate through saved locations** before choosing **Play**. Each place plays for a minute, one at a time, and the new place is announced. A place without fresh conditions is skipped. Paused time doesn't count toward a turn.
+2. Choose **Play**. With headphones, imagine facing north. A west wind comes from the left and an east wind from the right. The **Status** field lists the active sounds.
+3. Tab to **Master** or an individual volume. Type a number from 0 to 100 and press Tab, or use the arrow keys. Zero mutes that sound. AccessiWeather remembers your levels and starts each session silent.
+4. Choose **Stop** to stay in the mixer. **Close** and Escape stop playback and close the mixer. To listen while using the main window, choose **Keep playing in background**. Return to the mixer or choose **Tools > Stop Weather Soundscape** to stop.
+
+Switching locations stops playback. Choose **Play** again when you are ready. If a report is unavailable or more than 30 minutes have passed since the last successful fetch, close the mixer, refresh with F5, and try again. The soundscape uses the output selected in **Settings > Audio**. It yields to app sounds, announcements and NOAA Weather Radio.
+
+The birds and insects illustrate daytime and nighttime when the location has sunrise and sunset times. Rain, snow, ice, wind and distant thunder depend on the latest supported conditions. Silence can mean there is no supported sound for this report. Continue to use **Weather Alerts** for warnings.
+
 ### Remove a location
 
 To remove the current location:
@@ -1345,6 +1356,39 @@ Use this when:
 This is helpful if you want screen-reader-friendly decoded aviation text instead of trying to interpret compact raw aviation codes on your own.
 
 An optional AVWX key can improve international aviation support. Leave it alone if you only check US aviation weather occasionally. It is mainly worth adding if international airport weather is important to you, and AccessiWeather includes a button that takes you to the place to get that key.
+
+### Local Radar
+
+Choose one supported location, then **View > Local Radar**. This works independently of speech, music and AI. Start on **Radar overview**. Press Enter to read details, Alt+I to return to the list, and Up or Down to explore. Home and End move to the first and last entries. Alt+D focuses details. F5 refreshes and keeps the selected radar and track ID, group, or a same-type area with more than half of both footprints in common. Otherwise it returns to the overview. A retained selection does not establish a storm track. Escape closes the window.
+
+- **US storm cells** come first, ordered by tornado signature, strong rotation or large hail indications, other rotation or hail indications, then other cells. Within each group the nearest is first. Details include the radar and track ID, scan time, distance, direction, peak reflectivity and available motion, hail and rotation estimates. Up to three saved places within 15 miles of the center provide local landmarks. After a refresh you may see how peak reflectivity changed for the same radar track over 1 to 15 minutes. Reflectivity alone cannot tell you how dangerous a storm is.
+- **US rain and snow** follow in order of nearest edge. Each area groups touching grid points of the same type within 60 miles. When two or more areas of rain or snow each occupy just one grid point, they share one list entry per type. Open its details for every point in order of distance. Convection and hail indications stay separate. An estimated peak rain rate in millimeters per hour refers to the covered part of the area at scan time. The rate needs a matching NOAA scan. The US map does not estimate snowfall rates.
+- **Compare earlier precipitation scans** (Alt+E) requests NOAA grids from 4, 8 and 30 minutes before the displayed scan. The overview compares the nearest indication of each type with the oldest available complete scan from the last hour. They may belong to different areas. Refreshes also build a history while this window is open. Sample mode disables the download.
+- **US map motion estimates** need three complete scans, 2 to 10 minutes apart. The app looks for isolated rain or snow areas with a similar shape moving consistently across all three scans. When available, details give a direction and approximate speed. A possible pass within a mile is timed from the last scan, up to 30 minutes later. Large, ambiguous or changing areas may have no estimate. On successive refreshes, a matched rain area can also show a change in peak rate when both scans have rate data throughout the area.
+- **US sources and limits**. The app requests the national NEXRAD storm table from Iowa Environmental Mesonet and NOAA MRMS surface precipitation type and radar rate grids for the contiguous US. It computes distances locally without sending your coordinates or saved places to these feeds. The nearest 2024 US Census Gazetteer place within eight miles of a cell center or precipitation edge can help you locate it. Distances use a point inside the community and do not indicate which streets are affected. One layer can work when the other fails. The storm table can miss ordinary precipitation and the grid can miss precipitation reaching the ground. The products can have different scan times. Refresh if a snapshot expires.
+- **Canada** uses Environment and Climate Change Canada radar. The app requests a map around the location and checks the coverage layer for the same scan. When available, the map describes precipitation within about 20 km. A point reading alone cannot establish conditions nearby or movement. Rain rates are in millimeters per hour and snow rates in centimeters per hour.
+- **Europe** uses EUMETNET OPERA radar where available. Movement estimates require three consistent scans. Estimated arrival times refer to the scan time and may already have passed.
+- **Coverage** varies by layer. Only US locations use the separate storm-cell table. A missing scan, a coverage gap or a report of no tracked cells does not establish dry conditions.
+- **Safety**. A radar signature does not confirm a tornado or hail on the ground. Storm cell estimates assume unchanged motion over the next hour. Rain and snow can form or dissipate before reaching you. A quiet, incomplete or unavailable feed never guarantees safety. Check official Weather Alerts.
+
+### Local Broadcast
+
+Choose a saved location or **All Locations**, then press **Alt+V** followed by **B** for **View > Local Broadcast**. With a voice installed, narration starts automatically unless muted. Focus starts on **Pause or resume**. If you need a voice, choose **Download Kokoro English voices**, then press **Alt+C**. If both volumes are zero, raise a volume before starting.
+
+In **All Locations**, the dialog shows the number of saved locations. Listen for “All Locations” followed by the first city and its local time. A single narrator rotates through the cities as reports become available. Changing the location selection stops the previous broadcast. Open Local Broadcast again to start the new selection.
+
+Press **Escape** to close the controls and keep listening. Minimizing or hiding the main window keeps playback running. Press **Alt+V** then **B** to return to the same session. In the dialog, **Alt+U** pauses or resumes narration and music, and **Alt+S** stops playback. Exiting the app stops both.
+
+Press **Alt+T** for the optional read-only transcript. Use the arrow keys to read, copy text or choose **Play selection**. Reports use your current-condition units and clock preference. Times use the location’s time zone when available and UTC otherwise.
+
+- Tab or Shift+Tab between controls. Alt+T returns to the transcript, Alt+N selects the narrator control, Alt+V goes to voice volume and Alt+M goes to music volume. Choose an English narrator with the arrow keys. Use **Download Kokoro English voices** once to install the verified model and voices in your configuration folder. Narration then works offline.
+- Press **Alt+B** for **Music bed**. Use the arrow keys to choose Breaks in the Clouds (the original), Harbor Walk (electric piano and percussion), Blue Hour (quiet pads and bells) or Signal Path (electronic groove). During playback, music fades between selections. Choosing a track keeps the current volume, including mute.
+- **Music starts at 35%** unless you saved another level, including zero. Press **Alt+E** to mute music or enable it at 35%. For a different level use **Alt+M** and the arrow keys, or type a percentage from 0 to 100. Music gets quieter during speech. To listen to the music alone, set voice volume to zero and music above zero before pressing Play. This works without a voice pack. Restart with voice above zero for narration. Closing saves your track, narrator and both volumes separately from radio and sound pack settings.
+- After Stop, press **Alt+C** to restart continuous playback or choose **Play from start** for one report. Continuous playback prepares short phrases as weather, alerts, radar and forecast periods change. Between updates you may hear music alone or silence. Unchanged reports do not loop.
+- **Stop** also cancels pending radar, download and commentary work. A new severe, extreme or immediate alert or a new warning for a location in the broadcast stops playback. Review Weather Alerts before restarting.
+- Only **Send forecast and location to configured AI** requests commentary. This sends the weather report and location name to your selected AI provider and may incur charges. Commentary is labeled separately and removed when the underlying forecast changes. Continuous playback never requests AI automatically.
+
+Sample mode (`--offline`) labels the sample report and radar examples, disables network features in these windows and leaves your saved settings unchanged.
 
 ### NOAA Weather Radio
 
